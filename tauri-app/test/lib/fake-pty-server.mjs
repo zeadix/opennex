@@ -61,7 +61,12 @@ export function parseFrames(buf) {
   return { frames, rest: buf.subarray(off) };
 }
 
-export function startFakePtyServer({ port = 19997, scrollbackCap = 512 * 1024 } = {}) {
+export function startFakePtyServer({
+  port = 19997,
+  scrollbackCap = 512 * 1024,
+  /** 预置一段仿真的命令记录(界面截图用,让终端看起来像在真实使用) */
+  seed = false,
+} = {}) {
   const sessions = new Map();
   let bigFiller = false;
 
@@ -74,7 +79,7 @@ export function startFakePtyServer({ port = 19997, scrollbackCap = 512 * 1024 } 
         msgs: [],        // tui/repl 模式下按回车提交的内容
         rawIn: "",       // 收到的全部原始输入
         markIn: 0,       // rawIn 的"标记点"(读取自 mark 以来的输入)
-        scrollback: Buffer.alloc(0),
+        scrollback: seed && !sessions.has(id) ? Buffer.from(SEED) : Buffer.alloc(0),
         alt: false,
         fgShell: true,
         sockets: new Set(),
@@ -109,6 +114,27 @@ export function startFakePtyServer({ port = 19997, scrollbackCap = 512 * 1024 } 
   };
 
   const PROMPT = "user@h:~$ ";
+  const P = "\x1b[1;32muser@h\x1b[0m:\x1b[1;34m~/proj/opennex\x1b[0m$ ";
+  const SEED = [
+    `${P}git status`,
+    "\r\nOn branch dev",
+    "\r\nYour branch is up to date with 'origin/dev'.",
+    "\r\n",
+    "\r\nChanges not staged for commit:",
+    "\r\n  \x1b[31mmodified:   src/App.tsx\x1b[0m",
+    "\r\n  \x1b[31mmodified:   src/terminal/TerminalPane.tsx\x1b[0m",
+    "\r\n",
+    `\r\n${P}npm run build`,
+    "\r\n\x1b[32m✓\x1b[0m built in 2.03s",
+    "\r\n",
+    `${P}cargo test --lib`,
+    "\r\nrunning 24 tests",
+    "\r\n........................",
+    "\r\n\x1b[32mtest result: ok.\x1b[0m 24 passed; 0 failed; 0 ignored",
+    "\r\n",
+    `${P}`,
+  ].join("");
+  const prompt = () => (seed ? P : PROMPT);
   const tuiFrame = () => {
     const w = 100;
     const bar = "─".repeat(w - 2);
@@ -143,7 +169,7 @@ export function startFakePtyServer({ port = 19997, scrollbackCap = 512 * 1024 } 
     if (s.alt) send(s, Buffer.from("\x1b[?1049l\x1b[?25h"));
     s.mode = "shell";
     s.line = "";
-    send(s, Buffer.from(`\r\n${PROMPT}`));
+    send(s, Buffer.from(`\r\n${prompt()}`));
     setState(s, false, true);
   };
 
@@ -174,7 +200,7 @@ export function startFakePtyServer({ port = 19997, scrollbackCap = 512 * 1024 } 
             send(s, Buffer.from("\r\n"));
             enterRepl(s);
           } else {
-            send(s, Buffer.from(`\r\nran: ${s.line}\r\n${PROMPT}`));
+            send(s, Buffer.from(`\r\nran: ${s.line}\r\n${prompt()}`));
             s.line = "";
           }
         } else if (edit(s, ch)) {
