@@ -15,7 +15,6 @@ export default function QuickSettingsPage({ settings, onSettings, lang }: {
   const T = t(lang);
   return (
     <div className="h-full min-w-0 overflow-y-auto p-3">
-      <h2 className="mb-3 text-[15px] font-semibold">{T.quickSettings}</h2>
       <div className="divide-y divide-[var(--border)]">
         {OPTIONS.map(({ key, labelKey }) => (
           <div key={key}>

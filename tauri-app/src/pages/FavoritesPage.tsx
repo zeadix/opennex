@@ -58,7 +58,8 @@ export default function FavoritesPage() {
 
   return (
     <div className="flex h-full">
-      {/* 收藏夹列表 */}
+      {/* 收藏夹列表(一个收藏夹都没有时整宽显示空状态,不拆两栏) */}
+      {folders.length > 0 && (
       <div className="flex w-44 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-panel)] py-3">
         <div className="flex items-center justify-between px-3 pb-2">
           <span className="text-[11px] font-semibold tracking-wider text-[var(--text-faint)]">{T.uFolders}</span>
@@ -71,14 +72,6 @@ export default function FavoritesPage() {
           </button>
         </div>
         <div className="flex-1 overflow-y-auto px-2">
-          {folders.length === 0 && (
-            <EmptyState
-              icon={<FiFolder size={16} />}
-              text={T.uNewFolderHint}
-              actionLabel={T.uNewFolder}
-              onAction={openNewFolder}
-            />
-          )}
           {folders.map((f) => (
             <div
               key={f.id}
@@ -122,11 +115,22 @@ export default function FavoritesPage() {
           ))}
         </div>
       </div>
+      )}
 
       {/* 指令列表 */}
-      <div className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-[520px]">
-          <h2 className="mb-3 text-[15px] font-semibold">{active ? active.name : T.favorites}</h2>
+      <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-6 py-5">
+        {folders.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center">
+            <EmptyState
+              icon={<FiFolder size={18} />}
+              text={T.uNewFolderHint}
+              actionLabel={T.uNewFolder}
+              onAction={openNewFolder}
+            />
+          </div>
+        ) : (
+        <div className="mx-auto w-full max-w-[520px]">
+          <h2 className="mb-3 truncate text-[15px] font-semibold">{active?.name}</h2>
           {active && (
             <>
               <div className="mb-3 flex gap-2">
@@ -172,6 +176,7 @@ export default function FavoritesPage() {
             </>
           )}
         </div>
+        )}
       </div>
 
       {prompt && (

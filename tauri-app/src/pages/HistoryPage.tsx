@@ -46,7 +46,6 @@ function TerminalHistoryPage({ sessionId }: { sessionId: number }) {
   return (
     <div className="h-full min-w-0 overflow-y-auto p-3">
       <div className="w-full min-w-0">
-        <h2 className="mb-4 text-[15px] font-semibold">{T.history}</h2>
         {items.length === 0 ? (
           <EmptyState
             icon={<FiClock size={18} />}

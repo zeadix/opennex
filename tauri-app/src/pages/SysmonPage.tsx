@@ -1,6 +1,6 @@
 import { useI18n } from '../i18n-context';
 import { useEffect, useRef, useState } from "react";
-import { FiCpu, FiTerminal, FiGrid, FiWatch } from "react-icons/fi";
+import { FiCpu, FiTerminal, FiGrid } from "react-icons/fi";
 import { invoke } from "../terminal/tauri";
 import { focusedSlot } from "../terminal/registry";
 
@@ -25,11 +25,15 @@ const MAX_POINTS = 60;
 
 /** 曲线图（官网监控面板样式）：accent 折线 + 近 60 个采样点，过热转 danger。 */
 function Sparkline({ points, hot }: { points: number[]; hot: boolean }) {
+  const T = useI18n();
   const w = 240;
   const h = 44;
   if (points.length < 2) {
+    // 还没有足够采样点:框内写明状态,不留一个像坏了的黑框。
     return (
-      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-12 w-full rounded-md bg-[var(--bg)]" />
+      <div className="flex h-12 w-full items-center justify-center rounded-md bg-[var(--bg)] text-[11px] text-[var(--text-faint)]">
+        {T.uLoading}
+      </div>
     );
   }
   const max = Math.max(100, ...points);
@@ -103,9 +107,6 @@ export default function SysmonPage({ getWsSlots }: { getWsSlots: () => number[] 
   return (
     <div className="h-full min-w-0 overflow-y-auto p-3">
       <div className="w-full min-w-0">
-        <h2 className="mb-1 flex items-center gap-2 text-[15px] font-semibold">
-          <FiWatch size={15} className="text-[var(--accent)]" /> {T.sysmon}
-        </h2>
         <p className="mb-4 text-[11px] text-[var(--text-faint)]">
           {T.uResourceHint}
         </p>
@@ -133,7 +134,7 @@ export default function SysmonPage({ getWsSlots }: { getWsSlots: () => number[] 
                 <Sparkline points={points} hot={hot} />
                 <div className="mt-2 flex justify-between font-mono text-[11px] text-[var(--text-dim)]">
                   <span>{T.uMemory} {r.stat ? fmtMem(r.stat.mem) : "—"}</span>
-                  <span>{points.length}/{MAX_POINTS}</span>
+                  {points.length >= 2 && <span>{points.length}/{MAX_POINTS}</span>}
                 </div>
               </div>
             );
