@@ -23,6 +23,223 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::mpsc;
 static SYS: StdOnceLock<Mutex<sysinfo::System>> = StdOnceLock::new();
 
+/// 终端的前台状态(后端权威)。
+///
+/// 「自动匹配 / 指令历史」只应在 shell 提示符下生效,而判断依据必须由
+/// 后端持有:PTY 会话归后端所有,前端切换工作空间时会重建 xterm、只回放
+/// 滚动缓冲尾部——程序跑久了,开头的备用屏幕切换序列早被挤出去,靠前端
+/// 自己嗅探输出序列必然丢状态。前端每次挂载都从这里取当前值,变化时由
+/// 后端推送(WebSocket 文本控制帧 `{"type":"ptyState",...}`)。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+pub struct PtyState {
+    /// 备用屏幕(全屏 TUI:opencode / vim / htop…)是否激活
+    pub alt_screen: bool,
+    /// shell 自身是否在前台进程组(= 用户正对着 shell 提示符)。
+    /// 有任何子进程占着前台(无论是否切屏:python REPL、claude 等)即为
+    /// false。无法判定前台进程组的平台(Windows)恒为 true。
+    pub shell_foreground: bool,
+}
+
+impl PtyState {
+    /// 自动匹配与指令历史只应在这个状态下生效。
+    fn at_prompt(&self) -> bool {
+        self.shell_foreground && !self.alt_screen
+    }
+
+    /// 发给前端的状态帧(WebSocket 文本帧)。
+    fn frame(&self) -> String {
+        json!({
+            "type": "ptyState",
+            "alt": self.alt_screen,
+            "fgShell": self.shell_foreground,
+            "atPrompt": self.at_prompt(),
+        })
+        .to_string()
+    }
+}
+
+/// 会话前台状态的持有者。读取走无锁原子量(输入热路径要用),更新经
+/// `update` 串行化——两个写者(输出泵、前台轮询)交错时推送的快照才一致。
+struct PtyFlags {
+    update: Mutex<()>,
+    alt_screen: std::sync::atomic::AtomicBool,
+    shell_fg: std::sync::atomic::AtomicBool,
+    /// 状态变化推给所有已连接的前端。
+    tx: tokio::sync::broadcast::Sender<PtyState>,
+}
+
+impl Default for PtyFlags {
+    fn default() -> Self {
+        let (tx, _) = tokio::sync::broadcast::channel(16);
+        Self {
+            update: Mutex::new(()),
+            alt_screen: std::sync::atomic::AtomicBool::new(false),
+            shell_fg: std::sync::atomic::AtomicBool::new(true),
+            tx,
+        }
+    }
+}
+
+impl PtyFlags {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn snapshot(&self) -> PtyState {
+        use std::sync::atomic::Ordering::Relaxed;
+        PtyState {
+            alt_screen: self.alt_screen.load(Relaxed),
+            shell_foreground: self.shell_fg.load(Relaxed),
+        }
+    }
+
+    /// 是否正对着 shell 提示符(热路径:无锁读)。
+    fn at_prompt(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.shell_fg.load(Relaxed) && !self.alt_screen.load(Relaxed)
+    }
+
+    fn set_alt_screen(&self, v: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.change(|f| f.alt_screen.store(v, Relaxed));
+    }
+
+    fn set_shell_fg(&self, v: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.change(|f| f.shell_fg.store(v, Relaxed));
+    }
+
+    /// 串行化更新;状态确有变化时才推送。
+    fn change(&self, apply: impl FnOnce(&Self)) {
+        let _guard = self.update.lock().unwrap();
+        let before = self.snapshot();
+        apply(self);
+        let after = self.snapshot();
+        if after != before {
+            let _ = self.tx.send(after);
+        }
+    }
+}
+
+/// 备用屏幕进/出的流式扫描器。
+///
+/// 只认真正的 DEC 私有模式切换——`CSI ? Ps h/l` 且 Ps 含 1049/1047/47:
+/// - 与真实终端的词法规则一致:任何 ESC 都终止 OSC/DCS 等字符串,
+///   所以「字符串里夹着一条切换序列」在真实终端里同样是切换——本扫描器
+///   与前端 xterm 的判定因此总是一致;
+/// - 解析状态跨读取块保留,序列被拆在两块里也能识别;
+/// - 一条序列带多个参数(`CSI ?1000;1006;1049h`)同样识别;
+/// - 按数值比对参数,`1047` 不会被当成 `47`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Ground,
+    Escape,
+    Intermediate,
+    Csi,
+}
+
+#[derive(Debug)]
+struct AltScreenScanner {
+    state: Scan,
+    /// CSI 序列已收集的参数/中间字节(有界,超长即截断)
+    csi: Vec<u8>,
+}
+
+impl Default for AltScreenScanner {
+    fn default() -> Self {
+        Self {
+            state: Scan::Ground,
+            csi: Vec::new(),
+        }
+    }
+}
+
+impl AltScreenScanner {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// 喂入一块输出;返回这一块里最后一次备用屏幕切换(进入 = true)。
+    fn feed(&mut self, bytes: &[u8]) -> Option<bool> {
+        let mut last = None;
+        for &b in bytes {
+            if let Some(v) = self.byte(b) {
+                last = Some(v);
+            }
+        }
+        last
+    }
+
+    fn byte(&mut self, b: u8) -> Option<bool> {
+        use Scan::*;
+        match self.state {
+            Ground => {
+                if b == 0x1b {
+                    self.state = Escape;
+                }
+            }
+            Escape => match b {
+                b'[' => {
+                    self.state = Csi;
+                    self.csi.clear();
+                }
+                0x20..=0x2f => self.state = Intermediate,
+                0x1b => {}
+                // C0 控制字符在序列内执行,不打断序列
+                0x00..=0x1f => {}
+                // 其余(含 ST 的 `\`):分发后回到地面态
+                _ => self.state = Ground,
+            },
+            Intermediate => match b {
+                0x20..=0x2f => {}
+                0x1b => self.state = Escape,
+                _ => self.state = Ground,
+            },
+            Csi => match b {
+                0x40..=0x7e => {
+                    self.state = Ground;
+                    return self.csi_switch(b);
+                }
+                0x1b => self.state = Escape,
+                0x20..=0x3f => {
+                    if self.csi.len() < 64 {
+                        self.csi.push(b);
+                    }
+                }
+                // C0 控制字符在序列内执行,不打断序列
+                _ => {}
+            },
+        }
+        None
+    }
+
+    /// CSI 序列收尾:`?` 开头、final 为 h/l、参数含 1049/1047/47 才算切换。
+    fn csi_switch(&self, final_byte: u8) -> Option<bool> {
+        if !matches!(final_byte, b'h' | b'l') {
+            return None;
+        }
+        let params = self.csi.strip_prefix(b"?")?;
+        let mut value: u32 = 0;
+        let mut in_number = false;
+        for &b in params {
+            if b.is_ascii_digit() {
+                value = (value * 10 + u32::from(b - b'0')).min(1_000_000);
+                in_number = true;
+            } else {
+                if in_number && matches!(value, 1049 | 1047 | 47) {
+                    return Some(final_byte == b'h');
+                }
+                value = 0;
+                in_number = false;
+            }
+        }
+        if in_number && matches!(value, 1049 | 1047 | 47) {
+            return Some(final_byte == b'h');
+        }
+        None
+    }
+}
+
 /// One live PTY session. The reader pump runs ONCE per session and
 /// fans output out through `bcast`; `scrollback` replays to every new
 /// attach. Sessions are DETACH-SAFE: a closed WebSocket (workspace
@@ -38,9 +255,9 @@ struct PtySession {
     /// 本字段本体在结构体上无读——消除 dead_code 误报)
     #[allow(dead_code)]
     exit_status: Arc<Mutex<Option<String>>>,
-    /// 备用屏幕(TUI 全屏,如 opencode/vim)期间置位:该期间的回车
-    /// 输入是对话/界面操作,不进指令历史。输出泵检测 1049/1047/47 置位。
-    in_alt_screen: Arc<std::sync::atomic::AtomicBool>,
+    /// 前台状态(见 [`PtyState`]):输出泵写备用屏幕标志,前台轮询写
+    /// shell 是否在前台;输入路径无锁读,变化时推给已连接的前端。
+    flags: Arc<PtyFlags>,
     writer: Mutex<Box<dyn std::io::Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
@@ -168,22 +385,6 @@ fn history_cap() -> usize {
 
 /// 历史指令落盘路径(setup 时解析;测试环境未设置 → 持久化 no-op)。
 static HISTORY_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
-
-/// 会话诊断日志(定位终端秒退;稳定后移除)
-fn session_diag(msg: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/opennex-session-diag.log")
-    {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let _ = writeln!(f, "[{ts}] {msg}");
-    }
-}
 
 static PERSIST_SERIAL: Mutex<()> = Mutex::new(());
 
@@ -433,13 +634,8 @@ fn spawn_pty(
     let (bcast, _) = tokio::sync::broadcast::channel::<Vec<u8>>(256);
     let scrollback: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::with_capacity(64 * 1024)));
     let child_pid = child.process_id().unwrap_or(0);
-    let cwd_used = cwd.as_deref().unwrap_or("HOME/none");
-    session_diag(&format!(
-        "SPAWN session={session_id} shell={:?} args=-l cwd={cwd_used} pid={child_pid}",
-        command.as_ref().map(|c| c[0].clone()).unwrap_or_else(|| "bash".into())
-    ));
     let exit_status: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let in_alt_screen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flags = Arc::new(PtyFlags::new());
     sessions.insert_named(
         session_id.clone(),
         display_name,
@@ -447,7 +643,7 @@ fn spawn_pty(
             workspace_id,
             id: session_id.clone(),
             exit_status: exit_status.clone(),
-            in_alt_screen: in_alt_screen.clone(),
+            flags: flags.clone(),
             writer: Mutex::new(
                 pair.master
                     .take_writer()
@@ -468,15 +664,13 @@ fn spawn_pty(
     let st_ref = exit_status.clone();
     std::thread::spawn(move || {
         pump_reader(
-            session_id.clone(),
-            in_alt_screen.clone(),
+            flags.clone(),
             exit_status.clone(),
             reader,
             s.bcast.clone(),
             scrollback,
             s.kill.clone(),
             s.last_activity_ms.clone(),
-            child_pid,
         );
     });
     // Waiter thread: reap the child on exit and record its status
@@ -493,38 +687,49 @@ fn spawn_pty(
     Ok(())
 }
 
+/// Unix:shell 自身是否在前台进程组。shell 是会话首进程(pgid == pid),
+/// `tcgetpgrp(pty) == pid` ⇔ 没有任何子进程占着前台 ⇔ 用户正对着提示符。
+/// 取不到(进程已退出 / tty 已释放)时返回 None,调用方保持原值。
+#[cfg(unix)]
+fn shell_in_foreground(session: &PtySession) -> Option<bool> {
+    let master = session.master.lock().unwrap();
+    master.process_group_leader().map(|pg| pg as u32 == session.pid)
+}
+
+/// 前台进程组轮询(Unix):每 100ms 问一次内核「谁在前台」,变化即推送。
+/// 前台切换发生在 shell 内部,没有事件可订阅;每个会话每次只是一次
+/// 廉价 syscall。它让「不切备用屏幕的子程序」(python / node REPL、
+/// claude 之类内联 TUI)也能被识别——这类程序不会发 1049 序列。
+#[cfg(unix)]
+fn spawn_fg_poller(sessions: Arc<SessionMap>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let live: Vec<Arc<PtySession>> = {
+            let inner = sessions.inner.lock().unwrap();
+            inner.values().cloned().collect()
+        };
+        for session in live {
+            if let Some(fg) = shell_in_foreground(&session) {
+                session.flags.set_shell_fg(fg);
+            }
+        }
+    });
+}
+
 /// Blocking PTY -> broadcast pump, run once per session on a worker
 /// thread. Every chunk appends to the scrollback tail and fans out to
 /// all currently-attached WebSockets.
-/// 检测输出块中的备用屏幕进/出序列;Some(true)=进入,Some(false)=退出
-fn alt_screen_signal(chunk: &[u8]) -> Option<bool> {
-    const ON: &[&[u8]] = &[b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
-    const OFF: &[&[u8]] = &[b"\x1b[?1049l", b"\x1b[?1047l", b"\x1b[?47l"];
-    for seq in ON {
-        if chunk.windows(seq.len()).any(|w| w == *seq) {
-            return Some(true);
-        }
-    }
-    for seq in OFF {
-        if chunk.windows(seq.len()).any(|w| w == *seq) {
-            return Some(false);
-        }
-    }
-    None
-}
-
 fn pump_reader(
-    session_id: String,
-    alt: Arc<std::sync::atomic::AtomicBool>,
+    flags: Arc<PtyFlags>,
     exit_status: Arc<Mutex<Option<String>>>,
     mut reader: Box<dyn std::io::Read + Send>,
     bcast: tokio::sync::broadcast::Sender<Vec<u8>>,
     scrollback: Arc<Mutex<Vec<u8>>>,
     kill: Arc<Mutex<bool>>,
     activity: Arc<AtomicU64>,
-    child_pid: u32,
 ) {
     let mut buf = [0u8; 65536];
+    let mut scanner = AltScreenScanner::new();
     loop {
         if *kill.lock().unwrap() {
             break;
@@ -534,10 +739,9 @@ fn pump_reader(
             Ok(n) => {
                 activity::record_output(&activity, unix_ms());
                 let chunk = buf[..n].to_vec();
-                // alt-screen 进/出检测(1049/1047/47):备用屏幕期间的
-                // 回车输入是 TUI 内容(对话等),不计入指令历史
-                if let Some(v) = alt_screen_signal(&chunk) {
-                    alt.store(v, std::sync::atomic::Ordering::Relaxed);
+                // 备用屏幕进/出(1049/1047/47):流式扫描,状态跨块保留
+                if let Some(v) = scanner.feed(&chunk) {
+                    flags.set_alt_screen(v);
                 }
                 {
                     let mut sb = scrollback.lock().unwrap();
@@ -552,21 +756,9 @@ fn pump_reader(
                     // stays alive and scrollback accumulates.
                 }
             }
-            Err(e) => {
-                eprintln!("[diag] session {session_id} PTY read error: {e}");
-                break;
-            }
+            Err(_) => break,
         }
     }
-    // DIAG: 会话输出 EOF——打印子进程退出状态帮助定位
-    // 诊断:EOF 前的最后输出(转义可见)+ 真实退出状态,贴回即可定位
-    let tail: String = {
-        let sb = scrollback.lock().unwrap();
-        let start = sb.len().saturating_sub(300);
-        String::from_utf8_lossy(&sb[start..]).replace('\u{1b}', "\\e").replace('\r', "\\r")
-    };
-    let st = exit_status.lock().unwrap().clone().unwrap_or_else(|| "closed".into());
-    eprintln!("[diag] session {session_id} EOF (pid {child_pid}) status={st} tail={tail:?}");
     // Session ended: a sentinel lets the frontend print the exit state.
     // 等待 waiter 写入退出状态(最多 500ms),把真实退出码带给前端
     let mut waited = 0;
@@ -594,15 +786,13 @@ mod startup_activity_tests {
         let exit_status: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let (sender, mut receiver) = tokio::sync::broadcast::channel(8);
         pump_reader(
-            "test".to_string(),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(PtyFlags::new()),
             exit_status.clone(),
             Box::new(std::io::Cursor::new(prompt.to_vec())),
             sender,
             scrollback.clone(),
             Arc::new(Mutex::new(false)),
             activity.clone(),
-            0,
         );
         assert_eq!(activity.load(Ordering::Relaxed), 0);
         assert_eq!(*scrollback.lock().unwrap(), prompt);
@@ -621,7 +811,14 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
     };
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let line_buf = Arc::new(Mutex::new(LineBuf::new()));
+    // 前台状态订阅:先订阅、后发当前快照——期间的变化会经订阅送达,
+    // 重复的帧是幂等的,两次之间的变化不会漏。
+    let mut state_rx = session.flags.tx.subscribe();
 
+    // 先发当前前台状态(前端据此决定自动匹配是否可用),再回放滚动缓冲。
+    let _ = socket
+        .send(Message::Text(session.flags.snapshot().frame().into()))
+        .await;
     // (Re)attach: replay the scrollback tail, then bridge live output.
     // Subscribe WHILE holding the scrollback lock — the pump appends
     // under that same lock before broadcasting, so snapshot + live
@@ -671,6 +868,17 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
                     None => break,
                 }
             }
+            st = state_rx.recv() => {
+                let st = match st {
+                    Ok(st) => st,
+                    // 订阅方落后丢帧:补发当前快照即可
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => session.flags.snapshot(),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => continue,
+                };
+                if socket.send(Message::Text(st.frame().into())).await.is_err() {
+                    break;
+                }
+            }
             maybe_msg = socket.recv() => {
                 match maybe_msg {
                     Some(Ok(Message::Text(text))) => {
@@ -699,12 +907,11 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
                                 .last_activity_ms
                                 .store(unix_ms(), std::sync::atomic::Ordering::Relaxed);
                         }
-                        // 备用屏幕(TUI 全屏)期间的回车输入是对话/界面
-                        // 操作,不是 shell 指令——不进历史,也不累积行缓冲
-                        if !session
-                            .in_alt_screen
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                        {
+                        // 只在 shell 提示符下记录指令:全屏 TUI 里的对话、
+                        // 子程序(REPL 等)里的输入都不是 shell 指令——不进
+                        // 历史,也不累积行缓冲。记录发生在写给 PTY 之前,
+                        // 所以「启动子程序的那一行」仍按提示符状态记录。
+                        if session.flags.at_prompt() {
                             for line in line_buf.lock().unwrap().feed(&bytes) {
                                 record_line(&session.id, line);
                             }
@@ -1573,6 +1780,9 @@ pub fn run() {
         sessions: sessions.clone(),
     };
     // Dedicated runtime thread for the WS server (Tauri manages its own).
+    // (spawn_fg_poller 持有 sessions 的另一份 Arc,不随下面的 move 移走)
+    #[cfg(unix)]
+    spawn_fg_poller(sessions.clone());
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -1634,7 +1844,6 @@ tauri::Builder::default()
 mod workspace_history_tests {
     use super::{list_shells, HistoryStore};
 
-    #[test]
     /// Unix shell 检测探针(--nocapture 查看输出)
     #[test]
     fn shells_detected_on_unix() {
@@ -1646,6 +1855,7 @@ mod workspace_history_tests {
         assert!(shells.iter().all(|s| std::path::Path::new(&s.program).exists()));
     }
 
+    #[test]
     fn records_hits_and_mutations_are_terminal_local() {
         let mut store = HistoryStore::default();
         store.record("s1", "pwd".into());
@@ -1674,7 +1884,7 @@ mod workspace_history_tests {
 
 #[cfg(test)]
 mod update_metadata_tests {
-    use super::{build_update_payload, get_app_info, parse_version, same_version, LatestManifest};
+    use super::{build_update_payload, parse_version, same_version, LatestManifest};
 
     fn manifest(version: &str) -> LatestManifest {
         LatestManifest {
@@ -1854,4 +2064,244 @@ mod update_metadata_tests {
     // get_app_info 现从 tauri.conf.json 读取版本（经 AppHandle），
     // 无法在单元测试中构造 AppHandle —— 版本一致性由
     // tauri.conf.json 与 Cargo.toml 同步为 0.1.55 保证。
+}
+
+#[cfg(test)]
+mod pty_state_tests {
+    use super::*;
+
+    /// 备用屏幕扫描:各种形态、跨块拆分、字符串内的同形字节。
+    #[test]
+    fn alt_screen_scanner_recognizes_real_switches_only() {
+        let scan = |bytes: &[u8]| AltScreenScanner::new().feed(bytes);
+        // 三种模式号,进出
+        for seq in ["\x1b[?1049h", "\x1b[?1047h", "\x1b[?47h"] {
+            assert_eq!(scan(seq.as_bytes()), Some(true), "{seq:?}");
+        }
+        for seq in ["\x1b[?1049l", "\x1b[?1047l", "\x1b[?47l"] {
+            assert_eq!(scan(seq.as_bytes()), Some(false), "{seq:?}");
+        }
+        // 一条序列带多个参数(opencode 等合并下发)
+        assert_eq!(scan(b"\x1b[?1000;1002;1006;1049h"), Some(true));
+        assert_eq!(scan(b"\x1b[?2004;1049l"), Some(false));
+        // 按数值比对:1047 不是 47,带前导/后缀数字的也不是
+        assert_eq!(scan(b"\x1b[?471h"), None);
+        assert_eq!(scan(b"\x1b[?1049"), None); // 没收尾
+        // 非私有、非 h/l、查询形式(DECRQM)都不算切换
+        assert_eq!(scan(b"\x1b[1049h"), None);
+        assert_eq!(scan(b"\x1b[?1049$p"), None);
+        assert_eq!(scan(b"\x1b[?1049;1$y"), None);
+        assert_eq!(scan(b"\x1b[>1049h"), None);
+        // 光标保存/恢复(1048)不是备用屏幕
+        assert_eq!(scan(b"\x1b[?1048h\x1b[?1048l"), None);
+        // OSC 标题里的普通文本不干扰;字符串结束(BEL / ST)后紧跟的切换能识别
+        assert_eq!(scan(b"\x1b]0;vim is running\x07x"), None);
+        assert_eq!(scan(b"\x1b]0;title\x07\x1b[?1049h"), Some(true));
+        assert_eq!(scan(b"\x1b]0;title\x1b\\\x1b[?1049h"), Some(true));
+        // 与真实终端词法一致:字符串里出现裸 ESC 即终止字符串,其后的
+        // 切换序列照样生效(前端 xterm 也是这么判的,两边必须一致)
+        assert_eq!(scan(b"\x1b]0;title \x1b[?1049h"), Some(true));
+        // ST 本身(ESC \\)、两字节/带中间字节的序列不会把状态带偏
+        assert_eq!(scan(b"\x1b\\\x1b(B\x1b#8\x1b[?25lplain [?1049h text"), None);
+        // 序列里的 C0 控制字符不打断解析
+        assert_eq!(scan(b"\x1b[?10\x0049h"), Some(true));
+    }
+
+    /// 序列被拆在两次读取之间:解析状态必须跨块保留。
+    #[test]
+    fn alt_screen_scanner_survives_chunk_boundaries() {
+        let seq: &[u8] = b"junk\x1b[?1000;1049hmid\x1b[?1049ltail";
+        for split in 1..seq.len() {
+            let mut sc = AltScreenScanner::new();
+            let a = sc.feed(&seq[..split]);
+            let b = sc.feed(&seq[split..]);
+            // feed 只返回「本块内最后一次」切换:两次切换同落一块时只看到后
+            // 一次。无论怎么拆,最后观察到的必须是「离开」。
+            assert_eq!(b.or(a), Some(false), "split at {split}: {a:?} / {b:?}");
+            // 进入不能被漏成「离开之后」
+            assert_ne!((a, b), (Some(false), Some(true)), "split at {split}");
+            assert_eq!(sc.feed(b"\x1b[?1049h"), Some(true), "split at {split}: 状态已错乱");
+        }
+        // 一个字节一块(最坏拆分)
+        let mut sc = AltScreenScanner::new();
+        let mut got = Vec::new();
+        for &b in b"\x1b[?1049h\x1b[?1049l" {
+            if let Some(v) = sc.feed(&[b]) {
+                got.push(v);
+            }
+        }
+        assert_eq!(got, vec![true, false]);
+    }
+
+    /// 状态帧内容与推送:只在变化时推,快照一致。
+    #[test]
+    fn flags_push_only_on_change_with_consistent_frames() {
+        let flags = PtyFlags::new();
+        let mut rx = flags.tx.subscribe();
+        assert!(flags.at_prompt(), "初始 = 提示符");
+        assert!(rx.try_recv().is_err(), "初始不推送");
+
+        flags.set_alt_screen(true);
+        let st = rx.try_recv().unwrap();
+        assert!(st.alt_screen && !st.at_prompt());
+        assert!(st.frame().contains("\"atPrompt\":false"));
+
+        // 同值不重复推
+        flags.set_alt_screen(true);
+        assert!(rx.try_recv().is_err());
+
+        flags.set_shell_fg(false);
+        flags.set_shell_fg(true);
+        // alt 仍为 true → 仍不是提示符
+        assert!(!rx.try_recv().unwrap().shell_foreground);
+        assert!(rx.try_recv().unwrap().shell_foreground);
+        assert!(!flags.at_prompt());
+
+        flags.set_alt_screen(false);
+        assert!(rx.try_recv().unwrap().at_prompt());
+        assert!(flags.at_prompt());
+    }
+
+    /// 真实 PTY:子进程在前台时 shell 不在前台,子进程退出后恢复。
+    /// 覆盖 tcgetpgrp 判定本身(Linux / macOS)。
+    #[cfg(unix)]
+    #[test]
+    fn shell_foreground_tracks_child_processes() {
+        let sessions: Arc<SessionMap> = Arc::default();
+        spawn_pty(
+            "fg-test".into(),
+            1,
+            "sh".into(),
+            sessions.clone(),
+            120,
+            40,
+            Some(vec!["/bin/sh".into()]),
+            None,
+            None,
+        )
+        .expect("spawn sh");
+        let session = sessions.get("fg-test").expect("session");
+        // 交互式 sh 就绪、等待输入
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(shell_in_foreground(&session), Some(true), "提示符下 shell 应在前台");
+
+        session
+            .writer
+            .lock()
+            .unwrap()
+            .write_all(b"sleep 1\n")
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(shell_in_foreground(&session), Some(false), "sleep 运行期间 shell 不在前台");
+
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert_eq!(shell_in_foreground(&session), Some(true), "sleep 退出后 shell 回到前台");
+
+        let _ = sessions.remove("fg-test");
+        let _ = session.killer.lock().unwrap().kill();
+    }
+
+    use std::io::Write;
+}
+
+/// 真实后端端到端:PTY + 输出泵 + 前台轮询 + 真 WebSocket。前端(自动匹配/
+/// 指令历史)依赖的状态帧协议在这里验证——前端测试用的是假后端,这一段
+/// 保证真实后端发出来的帧与前端读取的字段、时序一致。
+#[cfg(all(test, unix))]
+mod ws_state_frame_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+    /// 读到满足条件的状态帧为止(跳过二进制输出帧),超时即失败。
+    async fn wait_state(ws: &mut Ws, what: &str, ok: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!remaining.is_zero(), "等待状态超时: {what}");
+            let item = tokio::time::timeout(remaining, ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("等待状态超时: {what}"));
+            match item {
+                Some(Ok(Message::Text(text))) => {
+                    let v: serde_json::Value =
+                        serde_json::from_str(text.as_str()).expect("状态帧是合法 JSON");
+                    assert_eq!(v["type"], "ptyState", "文本帧只应是 ptyState: {v}");
+                    if ok(&v) {
+                        return v;
+                    }
+                }
+                Some(Ok(Message::Binary(_))) => {}
+                other => panic!("连接异常结束({what}): {other:?}"),
+            }
+        }
+    }
+
+    async fn send_line(ws: &mut Ws, line: &str) {
+        ws.send(Message::Binary(format!("{line}\r").into_bytes().into())).await.unwrap();
+    }
+
+    #[test]
+    fn ws_clients_receive_authoritative_pty_state() {
+        let sessions: Arc<SessionMap> = Arc::default();
+        spawn_fg_poller(sessions.clone());
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(async {
+            tokio::spawn(spawn_ws_server(sessions.clone()));
+            let port = wait_ws_port();
+            assert!(port != 0, "WS 服务器未就绪");
+            spawn_pty(
+                "ws-state".into(),
+                1,
+                "sh".into(),
+                sessions.clone(),
+                120,
+                40,
+                Some(vec!["/bin/sh".into()]),
+                None,
+                None,
+            )
+            .expect("spawn sh");
+            let url = format!("ws://127.0.0.1:{port}/ws?session=ws-state");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url.clone()).await.expect("connect");
+
+            // 1) 挂载后第一帧就是当前状态:提示符(自动匹配可用)
+            let first = wait_state(&mut ws, "挂载状态", |_| true).await;
+            assert_eq!(first["alt"], false);
+            assert_eq!(first["fgShell"], true);
+            assert_eq!(first["atPrompt"], true, "{first}");
+
+            // 2) 启动子程序(不切备用屏幕)→ 不在提示符;3) 退出后恢复
+            send_line(&mut ws, "sleep 2").await;
+            let busy = wait_state(&mut ws, "子进程运行中", |v| v["fgShell"] == false).await;
+            assert_eq!(busy["alt"], false, "sleep 不切备用屏幕");
+            assert_eq!(busy["atPrompt"], false, "{busy}");
+            let back = wait_state(&mut ws, "子进程退出后", |v| v["atPrompt"] == true).await;
+            assert_eq!(back["alt"], false, "{back}");
+
+            // 4) 备用屏幕进 / 出
+            send_line(&mut ws, r"printf '\033[?1049h'").await;
+            let alt = wait_state(&mut ws, "进入备用屏幕", |v| v["alt"] == true).await;
+            assert_eq!(alt["atPrompt"], false, "{alt}");
+            send_line(&mut ws, r"printf '\033[?1049l'").await;
+            let normal = wait_state(&mut ws, "退出备用屏幕", |v| v["alt"] == false).await;
+            assert_eq!(normal["atPrompt"], true, "{normal}");
+
+            // 5) 终端重建(切换工作空间):新连接挂载时立刻拿到当前状态——
+            //    即使此时滚动缓冲尾部已不含切换序列,状态也不丢
+            send_line(&mut ws, r"printf '\033[?1049h'").await;
+            wait_state(&mut ws, "重新进入备用屏幕", |v| v["alt"] == true).await;
+            let (mut ws2, _) = tokio_tungstenite::connect_async(url).await.expect("reconnect");
+            let reattached = wait_state(&mut ws2, "重新挂载的状态", |_| true).await;
+            assert_eq!(reattached["alt"], true, "{reattached}");
+            assert_eq!(reattached["atPrompt"], false, "{reattached}");
+
+            let _ = sessions.remove("ws-state");
+        });
+    }
 }

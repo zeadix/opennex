@@ -17,8 +17,8 @@ import {
   focusedSlot,
   registerSocket,
   sockets,
-  tuiActiveSlots,
   unregisterSocket,
+  isEditableOutsideTerminal,
 } from "./registry";
 
 /** Drag an overlay by a handle; `apply` receives the new viewport position. */
@@ -88,6 +88,18 @@ interface StartResult {
   session: string;
   wsPort: number;
 }
+
+/** pane 根进程是否为命令行 shell。以非 shell 程序启动的 pane(根进程本身
+ *  就是应用)不存在 shell 提示符,永不自动匹配;SSH / PowerShell / WSL 等虽
+ *  走 command 通道,但进去之后仍是命令行 shell。 */
+function isShellCommand(program: string): boolean {
+  const name = program.split(/[\\/]/).pop() ?? "";
+  return /^(ash|bash|cmd|csh|dash|elvish|fish|ksh|mksh|nu|powershell|pwsh|sh|ssh|tcsh|wsl|xonsh|yash|zsh)(\.exe)?$/i.test(name);
+}
+
+const ALT_ARROW: Record<string, string> = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D" };
+/** xterm.js 用 navigator.platform 判 macOS(与它的按键编码规则保持同一判据)。 */
+const IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 
 /** Session-exit sentinel prefix (OSC 777). The backend appends the
  * real shell status after it (";exit 0" / ";exit 1" / ";closed"). */
@@ -187,11 +199,6 @@ function WorkspaceTerminalPane({
   suggestSourceRef.current = suggestSource;
   const autoMatchRef = useRef(autoMatch);
   autoMatchRef.current = autoMatch;
-  // TUI 前台标志：终端处于备用屏幕（opencode/vim 等全屏 TUI 程序），
-  // 或 pane 以非 shell 程序启动（command prop 且非已知 shell——SSH/
-  // PowerShell/WSL 等虽走 command 通道但仍是命令行工具，不拦截）。
-  // 置位期间自动匹配与指令面板禁用——TUI 里键入的是界面操作。
-  const tuiActiveRef = useRef(false);
   const copyOnSelectRef = useRef(copyOnSelect);
   copyOnSelectRef.current = copyOnSelect;
   // Latch: a palette/history insert rewrote the input line — auto-match
@@ -404,6 +411,16 @@ function WorkspaceTerminalPane({
       registerSocket(sessionId, ws);
       ws.onerror = () => {};
       ws.onmessage = (ev) => {
+        if (typeof ev.data === "string") {
+          // 文本帧 = 控制消息(二进制帧才是终端输出)
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg && msg.type === "ptyState") applyPtyState(msg);
+          } catch {
+            /* 非法控制帧:忽略 */
+          }
+          return;
+        }
         const bytes = new Uint8Array(ev.data as ArrayBuffer);
         // Session-exit sentinel (OSC 777) rides in its own chunk from the
         // pump — swap it for a visible end-of-session line and flip the
@@ -428,7 +445,48 @@ function WorkspaceTerminalPane({
       // ranked by re-run count) and PATH executables. The overlay is
       // PRISTINE until an arrow key is used: Enter stays a plain
       // terminal Enter, Tab completes the highlighted suggestion.
+      //
+      // 行内容只在「自上次回车以来收到的都是可解释按键」(可打印字符、退格)
+      // 时才等于 buf。方向键、Home/End、Ctrl+W/U/A/E、shell 自己的 Tab 补全、
+      // 粘贴定界……都会改变真实行内容而本地无法推算——此时 lineKnown=false,
+      // 自动匹配停用到下次回车。否则面板会基于错误的行内容,Tab 接受时把
+      // 错误的字节写进命令行。
       let buf = "";
+      let lineKnown = true;
+      let lastKeyAt = 0;    // 最近一次按键(任意)
+      let lastResetAt = 0;  // 最近一次「行被清空」(回车 / Ctrl+C)
+
+      // ── 前台状态(后端权威)──────────────────────────────────────────
+      // 「自动匹配只在 shell 提示符下激活」不能靠前端嗅探输出序列:切换
+      // 工作空间会重建终端、只回放滚动缓冲尾部,开头的备用屏幕切换序列早被
+      // 挤出去。后端持有 PTY,每次挂载先发状态帧、变化时推送:
+      //   {"type":"ptyState","alt":..,"fgShell":..,"atPrompt":..}
+      // 收到状态帧之前一律视为「不在提示符」——宁可少弹一次,也不能在程序里
+      // 误弹。判定集合:全屏 TUI(备用屏幕)、不切屏的子程序(REPL、内联 TUI)、
+      // 以非 shell 程序启动的 pane。
+      const pty = { known: false, alt: false, fgShell: false, atPrompt: false };
+      const rootIsShell = !command?.length || isShellCommand(command?.[0] ?? shell ?? "");
+      let wasAtPrompt = false;
+      const applyPtyState = (next: { alt?: unknown; fgShell?: unknown }) => {
+        pty.known = true;
+        pty.alt = next.alt === true;
+        pty.fgShell = next.fgShell !== false;
+        pty.atPrompt = pty.fgShell && !pty.alt && rootIsShell;
+        if (pty.atPrompt !== wasAtPrompt) {
+          wasAtPrompt = pty.atPrompt;
+          buf = "";
+          if (pty.atPrompt) {
+            // 回到提示符 = shell 刚给出一个空行。状态帧最多晚约 100ms:若这
+            // 期间(自上次清行之后)有过按键,分不清是给刚退出的程序还是给
+            // 新提示符的 → 这一行不信任本地跟踪,直到下次回车。
+            const typedSinceReset = lastKeyAt > lastResetAt;
+            lineKnown = !(typedSinceReset && Date.now() - lastKeyAt < 250);
+          } else {
+            lineKnown = false;
+            setSuggest(null);
+          }
+        }
+      };
       // Backend already ranks newest-first with re-run counts — sort by hits.
       const rankedHistory = () =>
         [...historyRef.current].sort((a, b) => b.hits - a.hits).map((e) => e.cmd);
@@ -483,9 +541,11 @@ function WorkspaceTerminalPane({
           setSuggest(null);
           return;
         }
-        // TUI 前台（opencode/vim 等备用屏幕程序）时键入的是界面操作，
-        // 不是 shell 命令行——禁用自动匹配。
-        if (tuiActiveRef.current) {
+        // 自动匹配只在 shell 提示符下激活:全屏 TUI 里的对话、子程序里的
+        // 输入都不是 shell 指令;本地行内容不可信时同样不弹。
+        // (xterm 自己的备用屏幕判定作为第二道保险)
+        const xtermAlt = (term.buffer.active.type ?? "normal") === "alternate";
+        if (!pty.atPrompt || !lineKnown || xtermAlt) {
           setSuggest(null);
           return;
         }
@@ -540,13 +600,27 @@ function WorkspaceTerminalPane({
       term.onData((data) => {
         // A real keystroke re-arms auto-match after a palette insert.
         suppressMatchRef.current = false;
+        lastKeyAt = Date.now();
         for (const ch of data) {
           if (ch === "\r") {
-            // 即将执行的这行：稍后刷新历史，让刚执行的命令进入建议源。
-            if (buf.trim()) scheduleHistoryRefresh();
+            // 回车:行结束。在提示符下执行的这行稍后刷新历史,让刚执行的
+            // 命令进入建议源。
+            if (pty.atPrompt) scheduleHistoryRefresh();
             buf = "";
-          } else if (ch === "\x7f" || ch === "\b") buf = buf.slice(0, -1);
-          else if (ch >= " ") buf += ch;
+            lineKnown = true;
+            lastResetAt = lastKeyAt;
+          } else if (ch === "\x03") {
+            // Ctrl+C:shell 丢弃当前行并给出新提示符
+            buf = "";
+            lineKnown = true;
+            lastResetAt = lastKeyAt;
+          } else if (ch === "\x7f" || ch === "\b") {
+            if (lineKnown && buf) buf = buf.slice(0, -1);
+          } else if (ch >= " ") {
+            if (lineKnown) buf += ch;
+          } else {
+            lineKnown = false;
+          }
         }
         updateCursorPos();
         updateSuggest();
@@ -564,30 +638,7 @@ function WorkspaceTerminalPane({
       // 弹层打开时：回显把光标推进后立即重新对齐（键入时刻算的是回显前
       // 的坐标，可见光标比面板晚一拍）。
       let lastAppliedCell = "";
-      // TUI 前台检测：opencode/vim 等全屏 TUI 程序会切换到备用屏幕
-      // （xterm buffer type = "alternate"），此时键入的是界面操作——禁用自动
-      // 匹配与指令面板，退出后（buffer 回到 "normal"）自动恢复。
-      // 静态判定：pane 以非 shell 程序启动（SSH/PowerShell/WSL 虽走
-      // command 通道但仍是命令行工具，按 basename 白名单豁免）。
-      const isKnownShell = /^(ssh|bash|sh|dash|zsh|fish|cmd|powershell|pwsh|wsl|bash\.exe|sh\.exe|dash\.exe|zsh\.exe|fish\.exe|cmd\.exe|powershell\.exe|pwsh\.exe|wsl\.exe)$/.test(
-        (command?.[0] ?? shell ?? "").split(/[\\/]/).pop()?.toLowerCase() ?? "",
-      );
-      if (command?.length && !isKnownShell) {
-        tuiActiveRef.current = true;
-        tuiActiveSlots.add(sessionId);
-      }
       term.onRender(() => {
-        // 备用屏幕进出同步（零延迟，无需 IPC 轮询）。
-        const alt = (term.buffer.active.type ?? "normal") === "alternate";
-        if (tuiActiveRef.current !== alt) {
-          tuiActiveRef.current = alt;
-          if (alt) {
-            setSuggest(null);
-            tuiActiveSlots.add(sessionId);
-          } else if (!command?.length || isKnownShell) {
-            tuiActiveSlots.delete(sessionId);
-          }
-        }
         updateCursorPos();
         if (suggestRef.current) {
           const key = `${term.buffer.active.cursorX}|${term.buffer.active.cursorY}`;
@@ -607,14 +658,22 @@ function WorkspaceTerminalPane({
       // xterm 的 textarea 是异步开放的：轮询到它出现再挂监听。
       const focusSync = () => { focusedSlot.value = sessionId; };
       let focusEl: HTMLTextAreaElement | null = null;
-      const focusTimer = window.setInterval(() => {
+      const attachFocusSync = () => {
         const ta = (term as any)?.textarea as HTMLTextAreaElement | null | undefined;
-        if (ta) {
-          focusEl = ta;
-          ta.addEventListener("focus", focusSync);
-          window.clearInterval(focusTimer);
-        }
-      }, 200);
+        if (!ta) return false;
+        focusEl = ta;
+        ta.addEventListener("focus", focusSync);
+        return true;
+      };
+      // 立刻挂一次:终端变为可见时的首帧聚焦可能早于轮询,监听没就位就会漏掉
+      // 这次 focus 事件——「当前聚焦终端」停留在上一个终端,Ctrl+F 会把搜索框
+      // 开在已被隐藏的旧终端里。
+      let focusTimer = 0;
+      if (!attachFocusSync()) {
+        focusTimer = window.setInterval(() => {
+          if (attachFocusSync()) window.clearInterval(focusTimer);
+        }, 200);
+      }
       window.setTimeout(() => window.clearInterval(focusTimer), 15_000);
       focusCleanup = () => {
         window.clearInterval(focusTimer);
@@ -711,6 +770,24 @@ function WorkspaceTerminalPane({
           void pasteClipboard();
           return false;
         }
+        // Alt + 方向键:xterm.js 在非 macOS 平台会把它改写成 Ctrl+方向键
+        // (readline 里两者都是「按词移动」的便利映射),但很多 TUI 区分这两个
+        // 键——opencode 默认 alt+left/right 切换会话。系统终端发送的是标准
+        // 编码,这里还原,保证组合键原样送达程序。
+        if (
+          !IS_MAC && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+          e.key in ALT_ARROW
+        ) {
+          e.preventDefault();
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            const bytes = new TextEncoder().encode(`\x1b[1;3${ALT_ARROW[e.key]}`);
+            ws.send(bytes);
+            if (broadcastGroup.has(sessionId) || broadcastEnabled.value) {
+              broadcastInput(sessionId, bytes);
+            }
+          }
+          return false;
+        }
         const sg = suggestRef.current;
         if (!sg) return true;
         if (e.key === "ArrowDown" && !e.ctrlKey && !e.altKey) {
@@ -757,6 +834,7 @@ function WorkspaceTerminalPane({
         const d = (ev as CustomEvent).detail ?? {};
         if (d.slot === sessionId) {
           buf = String(d.text ?? "");
+          lineKnown = true;
           // Inserted text must not re-open the auto-match overlay.
           suppressMatchRef.current = true;
           setSuggest(null);
@@ -811,7 +889,25 @@ function WorkspaceTerminalPane({
       // the PTY at every intermediate width makes readline repaint the
       // prompt each time.
       let roTimer: number | null = null;
+      // 焦点跟随可见性:终端从隐藏变为可见(启动恢复、新建终端、标签被选中、
+      // 切换工作空间)时把键盘焦点交给它。flexlayout 用 display:none 隐藏非
+      // 活动标签,被隐藏的终端若持有焦点,焦点会落回 body——此前启动后、
+      // Ctrl+N / Ctrl+Tab 之后打字都进不了任何终端,必须先用鼠标点一下。
+      let hasShown = false;
+      const syncVisibilityFocus = () => {
+        if (disposed) return;
+        const el = hostRef.current;
+        const visible = !!el && el.clientWidth >= 60 && el.clientHeight >= 40;
+        if (!visible) return;
+        const firstShow = !hasShown;
+        hasShown = true;
+        // 再次可见(切换标签)时不抢别的输入框的焦点;首次可见(启动、新建
+        // 终端、切到还没显示过的标签)则直接聚焦——用户刚明确切到了它。
+        if (!firstShow && isEditableOutsideTerminal(document.activeElement)) return;
+        term.focus();
+      };
       const ro = new ResizeObserver(() => {
+        syncVisibilityFocus();
         if (roTimer !== null) window.clearTimeout(roTimer);
         roTimer = window.setTimeout(() => {
           roTimer = null;
@@ -830,6 +926,12 @@ function WorkspaceTerminalPane({
       });
       ro.observe(hostRef.current!);
       ws.onopen = () => sendResize();
+      // 兜底:状态帧是连接后的第一帧,正常毫秒级到达。万一它没来(协议被
+      // 将来的改动弄坏等),宁可退回「按提示符处理」的旧行为,也不能让
+      // 自动匹配整个失效——全屏 TUI 仍由上面 xterm 的备用屏幕判定挡住。
+      window.setTimeout(() => {
+        if (!disposed && !pty.known) applyPtyState({ alt: false, fgShell: true });
+      }, 2000);
       // Ctrl+wheel = font size (matches the egui build's behavior).
       const host = hostRef.current!;
       const onWheel = (e: WheelEvent) => {
@@ -1001,6 +1103,7 @@ function WorkspaceTerminalPane({
         }
         return (
         <div
+          data-testid="suggest-panel"
           className="animate-fade-up absolute z-[6000] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] shadow-2xl"
           style={{ left, top, width }}
           onMouseDown={(e) => e.stopPropagation()}
@@ -1034,6 +1137,11 @@ function WorkspaceTerminalPane({
                   const bytes = new TextEncoder().encode(del + cmd);
                   const socket = sockets.get(sessionId);
                   if (socket && socket.readyState === WebSocket.OPEN) socket.send(bytes);
+                  // 直发 socket 不经过 onData——行跟踪须经 line-set 事件同步,
+                  // 否则本地行内容仍是旧词,下一次按键的面板就基于错误的行。
+                  window.dispatchEvent(
+                    new CustomEvent("opennex-line-set", { detail: { slot: sessionId, text: cmd } }),
+                  );
                   setSuggest(null);
                 }}
                 className={`flex cursor-pointer items-center gap-2 px-3 py-1 font-mono text-[12px] ${

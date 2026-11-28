@@ -1,5 +1,6 @@
 // 复现: 纵向分屏 + 大量输出 → 双垂直滚动条 / 水平滚动条闪烁?
 import { webkit } from "playwright";
+const HP = process.env.HARNESS_PORT || "5184";
 const b = await webkit.launch({ headless: true });
 const ctx = await b.newContext({ viewport: { width: 900, height: 800 } });
 await ctx.addInitScript(() => {
@@ -18,7 +19,7 @@ await ctx.addInitScript(() => {
   localStorage.setItem("opennex-settings", JSON.stringify({ autoMatch: true, followCursor: true }));
 });
 const page = await ctx.newPage();
-await page.goto("http://localhost:5183/test-cursor.html");
+await page.goto(`http://localhost:${HP}/test-cursor.html`);
 await page.waitForTimeout(9000);
 
 // 新建第二个终端

@@ -1,4 +1,5 @@
 import { webkit } from "playwright";
+const HP = process.env.HARNESS_PORT || "5184";
 
 const b = await webkit.launch({ headless: true });
 const ctx = await b.newContext({ viewport: { width: 1280, height: 800 } });
@@ -22,7 +23,7 @@ await ctx.addInitScript(() => {
   localStorage.setItem("opennex-settings", JSON.stringify({ autoMatch: true }));
 });
 const page = await ctx.newPage();
-await page.goto("http://localhost:5183/test-cursor.html");
+await page.goto(`http://localhost:${HP}/test-cursor.html`);
 await page.waitForTimeout(8000);
 const out = await page.evaluate(() => {
   const same = window.__TAURI_INTERNALS__ === window.__myShim;

@@ -1,6 +1,7 @@
 // 官网截图: 用 WebKit 跑真实前端 + mock shell/AI, 产出各功能高清截图
 import { webkit } from "playwright";
 import fs from "node:fs";
+const HP = process.env.HARNESS_PORT || "5184";
 
 const OUT = "/home/kunpengwang/proj/my/opennex/website/public/ss";
 fs.mkdirSync(OUT, { recursive: true });
@@ -46,7 +47,7 @@ await ctx.addInitScript(() => {
   localStorage.removeItem("opennex-palette-pin-pos");
 });
 const page = await ctx.newPage();
-await page.goto("http://localhost:5183/test-cursor.html");
+await page.goto(`http://localhost:${HP}/test-cursor.html`);
 await page.waitForTimeout(9000); // 布局等待 + shell 启动 + 模拟 ls 输出
 
 // 打开 AI 助手 + 快捷设置 面板

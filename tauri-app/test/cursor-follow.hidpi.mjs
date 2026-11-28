@@ -1,5 +1,6 @@
 // WebKit 引擎端到端测试：验证补全面板跟随终端输入光标。
 import { webkit } from "playwright";
+const HP = process.env.HARNESS_PORT || "5184";
 
 // WPE 启动偶发库加载竞态：重试若干次
 let b = null;
@@ -42,7 +43,7 @@ await ctx.addInitScript(() => {
 });
 const page = await ctx.newPage();
 page.on("pageerror", (e) => console.log("PAGEERROR:", String(e).slice(0, 200)));
-await page.goto("http://localhost:5183/test-cursor.html");
+await page.goto(`http://localhost:${HP}/test-cursor.html`);
 await page.waitForTimeout(8000); // pane 布局等待(最多5s) + shell 启动 + 提示符
 
 await page.locator(".xterm-screen").first().click({ position: { x: 60, y: 20 } });

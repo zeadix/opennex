@@ -26,8 +26,8 @@ import { useTheme } from "./theme/useTheme";
 import { applyBackgroundImage, getTheme } from "./theme/themes";
 import { useSettings } from "./settings";
 import { loadLang, saveLang, t, Lang } from "./i18n";
-import { loadShortcuts, matchesBinding } from "./shortcuts/shortcuts";
-import { activityStore, broadcastGroup, focusedSlot, tuiActiveSlots } from "./terminal/registry";
+import { loadShortcuts, matchesBinding, type ShortcutAction } from "./shortcuts/shortcuts";
+import { activityStore, broadcastGroup, focusedSlot, isEditableOutsideTerminal } from "./terminal/registry";
 import type { ShellInfo } from "./shells";
 import { checkForUpdates, startUpdateCheck, useUpdates } from "./updates";
 import { startAiTaskTicker } from "./aiTasks";
@@ -52,6 +52,25 @@ import {
 } from "./workspaces";
 import TopBar from "./components/TopBar";
 import HistoryOverlay from "./terminal/HistoryOverlay";
+
+/** 全局快捷键的匹配顺序(保持与原 if/else 链一致)。 */
+const GLOBAL_ORDER: ShortcutAction[] = [
+  "historyMenu",
+  "newTerminal",
+  "closeTerminal",
+  "search",
+  "lockWorkspace",
+  "workspaceNext",
+  "workspacePrev",
+  "workspaceUp",
+  "workspaceDown",
+  "nextTerminal",
+  "nextPanel",
+  "saveLayout",
+  "toggleSidebar",
+  "zoomIn",
+  "zoomOut",
+];
 
 async function closeSessions(slots: number[]) {
   if (slots.length === 0) return;
@@ -487,64 +506,121 @@ export default function App() {
   const updateSettingsRef = useRef(updateSettings);
   updateSettingsRef.current = updateSettings;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const bs = loadShortcuts();
-      if (matchesBinding(e, bs.historyMenu)) {
-        // TUI 前台（备用屏幕程序运行中）时键入的是界面操作——
-        // 不弹出指令面板。非 shell 程序启动的终端同样拦截。
-        if (tuiActiveSlots.has(focusedSlot.value)) {
-          e.preventDefault();
-          return;
+    // 焦点在别的文本框(AI 输入、搜索框、设置表单)里时不生效的动作:它们会
+    // 关终端 / 锁工作空间 / 保存布局 / 打开终端搜索,在用户打字时触发等于在
+    // 其背后操作终端——实测在搜索框里按 Ctrl+L 会把工作空间锁上。焦点不在
+    // 文本框里时(终端本体、按钮、刚新建完终端的 body)照常生效。
+    const TERMINAL_ONLY: Partial<Record<ShortcutAction, true>> = {
+      closeTerminal: true,
+      lockWorkspace: true,
+      saveLayout: true,
+      search: true,
+    };
+    const run = (id: ShortcutAction): void => {
+      switch (id) {
+        case "historyMenu":
+          // Exclusive pair: the palette closes the auto-match list.
+          window.dispatchEvent(new CustomEvent("opennex-close-suggest"));
+          setHistoryOverlay((v) => !v);
+          break;
+        case "newTerminal":
+          addTerminalRef.current();
+          break;
+        case "closeTerminal":
+          closeTabRef.current();
+          break;
+        case "search":
+          window.dispatchEvent(new CustomEvent("opennex-search"));
+          break;
+        case "lockWorkspace":
+          toggleLockRef.current();
+          break;
+        case "workspaceNext":
+          cycleWsRef.current(1);
+          break;
+        case "workspacePrev":
+          cycleWsRef.current(-1);
+          break;
+        case "workspaceUp":
+          cycleWsRef.current(-1);
+          break;
+        case "workspaceDown":
+          cycleWsRef.current(1);
+          break;
+        case "nextTerminal":
+          nextTerminalRef.current();
+          break;
+        case "nextPanel":
+          nextPanelRef.current();
+          break;
+        case "saveLayout":
+          saveLayoutRef.current();
+          break;
+        case "toggleSidebar":
+          togglePanelRef.current("nav");
+          break;
+        case "zoomIn":
+        case "zoomOut": {
+          const step = id === "zoomIn" ? 1 : -1;
+          const next = Math.min(18, Math.max(11, uiFontSizeRef.current + step));
+          if (next !== uiFontSizeRef.current) updateSettingsRef.current({ uiFontSize: next });
+          break;
         }
-        e.preventDefault();
-        // Exclusive pair: the palette closes the auto-match list.
-        window.dispatchEvent(new CustomEvent("opennex-close-suggest"));
-        setHistoryOverlay((v) => !v);
-      } else if (matchesBinding(e, bs.newTerminal)) {
-        e.preventDefault();
-        addTerminalRef.current();
-      } else if (matchesBinding(e, bs.closeTerminal)) {
-        e.preventDefault();
-        closeTabRef.current();
-      } else if (matchesBinding(e, bs.search)) {
-        e.preventDefault();
-        window.dispatchEvent(new CustomEvent("opennex-search"));
-      } else if (matchesBinding(e, bs.lockWorkspace)) {
-        e.preventDefault();
-        toggleLockRef.current();
-      } else if (matchesBinding(e, bs.workspaceNext)) {
-        e.preventDefault();
-        cycleWsRef.current(1);
-      } else if (matchesBinding(e, bs.workspacePrev)) {
-        e.preventDefault();
-        cycleWsRef.current(-1);
-      } else if (matchesBinding(e, bs.workspaceUp)) {
-        e.preventDefault();
-        cycleWsRef.current(-1);
-      } else if (matchesBinding(e, bs.workspaceDown)) {
-        e.preventDefault();
-        cycleWsRef.current(1);
-      } else if (matchesBinding(e, bs.nextTerminal)) {
-        e.preventDefault();
-        nextTerminalRef.current();
-      } else if (matchesBinding(e, bs.nextPanel)) {
-        e.preventDefault();
-        nextPanelRef.current();
-      } else if (matchesBinding(e, bs.saveLayout)) {
-        e.preventDefault();
-        saveLayoutRef.current();
-      } else if (matchesBinding(e, bs.toggleSidebar)) {
-        e.preventDefault();
-        togglePanelRef.current("nav");
-      } else if (matchesBinding(e, bs.zoomIn) || matchesBinding(e, bs.zoomOut)) {
-        e.preventDefault();
-        const step = matchesBinding(e, bs.zoomIn) ? 1 : -1;
-        const next = Math.min(18, Math.max(11, uiFontSizeRef.current + step));
-        if (next !== uiFontSizeRef.current) updateSettingsRef.current({ uiFontSize: next });
+        default:
+          break;
       }
     };
+
+    // Alt 轻点——「Alt」这个绑定的含义是「单独按一下 Alt」(egui 版的语义,
+    // 移植时丢了):按下后、松开前没按过别的键,松开时才算一次呼出。
+    // 若在按下时就触发,任何 Alt 组合键(readline 的 Alt+B / Alt+. /
+    // Alt+Backspace、opencode 默认的 alt+left/right 切会话…)都会先弹出指令
+    // 面板,紧接着的回车就把选中的历史指令填进了输入行。
+    let altTapArmed = false;
+    const onKey = (e: KeyboardEvent) => {
+      const bs = loadShortcuts();
+      if (bs.historyMenu === "Alt" && e.key === "Alt") {
+        // 按下:进入待命。带着其他修饰键按下的不算;长按的重复事件不打断。
+        if (!e.repeat) altTapArmed = !e.ctrlKey && !e.shiftKey && !e.metaKey;
+        e.preventDefault();
+        return;
+      }
+      // Alt 按住期间来了别的键 → 这是一次组合键,不是轻点
+      altTapArmed = false;
+      for (const id of GLOBAL_ORDER) {
+        if (!matchesBinding(e, bs[id])) continue;
+        if (TERMINAL_ONLY[id] && isEditableOutsideTerminal(e.target as Element | null)) return;
+        // 应用消费了这个按键,就不能再让它到达终端。xterm 不看
+        // defaultPrevented——只 preventDefault 时按键照样发给 shell/TUI:
+        // Ctrl+S 保存布局的同时向终端发了 XOFF(输出被冻住)、Ctrl+W 切走
+        // 工作空间的同时让旧 shell 删掉一个词、Ctrl+Tab 切终端的同时往
+        // 输入行塞了一个 Tab。
+        e.preventDefault();
+        e.stopPropagation();
+        run(id);
+        return;
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== "Alt" || !altTapArmed) return;
+      altTapArmed = false;
+      if (e.ctrlKey || e.shiftKey || e.metaKey) return;
+      e.preventDefault();
+      run("historyMenu");
+    };
+    // 切走窗口(如 Alt+Tab)后不会收到 Alt 的松开事件:下次回来不应被
+    // 迟到的 keyup 触发。
+    const onBlur = () => {
+      altTapArmed = false;
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+    };
   }, []);
 
   // The auto-match overlay closes the Alt palette (exclusive pair).

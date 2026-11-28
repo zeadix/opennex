@@ -2,6 +2,7 @@
 //  跟随开: 自动补全面板 + 历史指令面板都锚定光标(无拖拽条)
 //  跟随关: 两个面板均为固定位置(历史=记忆位; 补全=默认右下), 补全面板顶部有拖拽条
 import { webkit } from "playwright";
+const HP = process.env.HARNESS_PORT || "5184";
 
 async function run(follow) {
   const b = await webkit.launch({ headless: true });
@@ -28,7 +29,7 @@ async function run(follow) {
     localStorage.removeItem("opennex-palette-pos");
   });
   const page = await ctx.newPage();
-  await page.goto(`http://localhost:5183/test-cursor.html?follow=${follow ? 1 : 0}`);
+  await page.goto(`http://localhost:${HP}/test-cursor.html?follow=${follow ? 1 : 0}`);
   await page.waitForTimeout(8000);
 
   // 输入触发自动补全面板
@@ -101,7 +102,7 @@ console.log("[跟随关 palette]", JSON.stringify(off.palette));
     // 保留上一步写入的 suggest-pos / palette-pos（模拟"下次调出"）
   });
   const page = await ctx.newPage();
-  await page.goto("http://localhost:5183/test-cursor.html");
+  await page.goto(`http://localhost:${HP}/test-cursor.html`);
   await page.waitForTimeout(8000);
 
   // 自动补全: 拖拽顶部拖拽条 → Esc → 重新输入 → 位置应保持

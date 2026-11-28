@@ -1,4 +1,5 @@
 import { webkit } from "playwright";
+const HP = process.env.HARNESS_PORT || "5184";
 const b = await webkit.launch({ headless: true });
 const ctx = await b.newContext({ viewport: { width: 900, height: 800 } });
 await ctx.addInitScript(() => {
@@ -17,7 +18,7 @@ await ctx.addInitScript(() => {
   localStorage.setItem("opennex-settings", JSON.stringify({ autoMatch: true, followCursor: true }));
 });
 const page = await ctx.newPage();
-await page.goto("http://localhost:5183/test-cursor.html");
+await page.goto(`http://localhost:${HP}/test-cursor.html`);
 await page.waitForTimeout(9000);
 // 建第二个终端并纵向分屏
 await page.getByRole("button", { name: "新建终端" }).click();

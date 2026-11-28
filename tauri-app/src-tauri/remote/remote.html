@@ -93,7 +93,8 @@
     cur = sessionId;
     ws = new WebSocket(((location.protocol === "https:") ? "wss://" : "ws://") + location.host + "/ws?session=" + sessionId + "&k=" + encodeURIComponent(myToken));
     ws.binaryType = "arraybuffer";
-    ws.onmessage = (e) => term.write(new Uint8Array(e.data));
+    // 二进制帧 = 终端输出;文本帧 = 控制消息(前台状态等),远程页不使用
+  ws.onmessage = (e) => { if (typeof e.data !== "string") term.write(new Uint8Array(e.data)); };
     ws.onopen = () => { doFit(); term.scrollToBottom(); };
     ws.onclose = () => { term.writeln("\u001b[90m\r\n[连接已断开——会话可能已关闭，刷新页面重试]\u001b[0m"); };
     term.onData((d) => { if (ws && ws.readyState === 1) ws.send(new TextEncoder().encode(d)); });

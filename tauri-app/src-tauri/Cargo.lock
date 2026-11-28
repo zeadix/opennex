@@ -2385,6 +2385,7 @@ name = "opennex-tauri"
 version = "0.1.73"
 dependencies = [
  "axum",
+ "futures-util",
  "hyper",
  "hyper-util",
  "portable-pty",
@@ -2396,6 +2397,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "ureq",
  "uuid",

@@ -1,6 +1,7 @@
 // 实测: 拖选自动复制 —— 首点在内容下方空白处,拖到文字行,应产生选区
 // (修复前 xterm 从未收到 mousedown,选区层恒空)。
 import { webkit } from "playwright";
+const HP = process.env.HARNESS_PORT || "5184";
 const b = await webkit.launch({ headless: true });
 const ctx = await b.newContext({ viewport: { width: 1100, height: 800 } });
 await ctx.addInitScript(() => {
@@ -20,7 +21,7 @@ await ctx.addInitScript(() => {
 const page = await ctx.newPage();
 let toasts = 0;
 page.on("console", () => {});
-await page.goto("http://localhost:5183/test-cursor.html");
+await page.goto(`http://localhost:${HP}/test-cursor.html`);
 await page.waitForTimeout(9000);
 
 // 几何:终端内容(最后一行)与下方空白

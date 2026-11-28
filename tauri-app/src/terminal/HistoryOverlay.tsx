@@ -235,6 +235,7 @@ function WorkspaceHistoryOverlay({ sessionId, onClose }: HistoryOverlayProps) {
   return createPortal(
     <div
       ref={overlayRef}
+      data-testid="history-palette"
       className={`animate-fade-up fixed z-[9500] flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] shadow-[var(--shadow-lift)] ${
         posStyle ? "" : "right-6 top-14"
       }`}

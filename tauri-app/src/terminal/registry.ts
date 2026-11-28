@@ -11,10 +11,14 @@ export const broadcastEnabled = { value: false };
 /** The pane the user last clicked/focused — target for "insert". */
 export const focusedSlot = { value: 0 };
 
-/** 每个会话的 TUI 前台标志（备用屏幕程序运行中，如 opencode/vim）。
- * TerminalPane 写入，指令面板呼出前读取——TUI 里键入的是界面操作，
- * 不应弹出 shell 指令面板。 */
-export const tuiActiveSlots = new Set<number>();
+/** 元素是否为「终端之外的可编辑控件」(AI 输入、搜索框、设置表单、指令
+ *  面板的搜索…)。xterm 自己的隐藏输入框不算。两处用它来决定「不要打扰
+ *  用户正在打字的地方」:终端专属快捷键不触发、终端不抢焦点。 */
+export function isEditableOutsideTerminal(el: Element | null): boolean {
+  if (!el || el.closest(".xterm")) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (el as HTMLElement).isContentEditable;
+}
 
 /** Session slot -> last activity unix ms, mirrored from App's poll so
  * components outside the dock models (busy dots) can read it freely. */

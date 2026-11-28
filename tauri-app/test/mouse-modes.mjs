@@ -5,6 +5,7 @@
 import { webkit } from "playwright";
 import crypto from "node:crypto";
 import net from "node:net";
+const HP = process.env.HARNESS_PORT || "5184";
 
 const PORT = 19998;
 const received = [];   // 应用侧收到的所有字节(utf8)
@@ -72,7 +73,7 @@ await ctx.addInitScript(() => {
 });
 const page = await ctx.newPage();
 page.on("console", (m) => console.log("[page]", m.text().slice(0, 120)));
-await page.goto("http://localhost:5184/test-cursor.html?wsport=19998&uifs=17");
+await page.goto(`http://localhost:${HP}/test-cursor.html?wsport=19998&uifs=17`);
 await page.waitForTimeout(9000);
 
 await page.screenshot({ path: "/tmp/mouse-debug.png" });

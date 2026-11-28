@@ -45,6 +45,10 @@ const server = net.createServer((socket) => {
       );
       handshake = true;
       buf = buf.slice(idx + 4);
+      // 与真实后端一致:连接后先发前台状态帧(文本帧),前端据此允许自动匹配
+      socket.write(encodeFrame(Buffer.from(
+        '{"type":"ptyState","alt":false,"fgShell":true,"atPrompt":true}',
+      ), 0x1));
       // 模拟 ls -la 的大量输出，用于复现滚动条问题
       let dump = "\r\n";
       for (let i = 0; i < 30; i++) {

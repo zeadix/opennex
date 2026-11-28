@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <title>tui-automatch test harness</title>
+    <script>
+      // —— 假 Tauri IPC：必须在应用 bundle 执行前就位 ——
+      // 自动匹配有数据可用：历史 + PATH 命令都给几条。
+      window.__invokeLog = [];
+      window.__WS_PORT__ = Number(new URLSearchParams(location.search).get("wsport")) || 19997;
+      window.__TAURI_INTERNALS__ = {
+        invoke(cmd, args) {
+          window.__invokeLog.push(cmd);
+          if (cmd === "start_terminal")
+            return Promise.resolve({ session: args && args.sessionId, wsPort: window.__WS_PORT__, name: "bash" });
+          if (cmd === "session_cwd") return Promise.resolve("/home/user");
+          if (cmd === "session_activities") return Promise.resolve([]);
+          if (cmd === "resource_stats" || cmd === "system_stats") return Promise.resolve({});
+          if (cmd === "get_app_info") return Promise.resolve({ version: "test", currentVersion: "test" });
+          if (cmd === "check_update") return Promise.resolve({ updateAvailable: false });
+          if (cmd === "remote_info") return Promise.resolve({ port: 0 });
+          if (cmd === "get_history")
+            return Promise.resolve([
+              { id: 1, cmd: "git status", hits: 9 },
+              { id: 2, cmd: "docker ps -a", hits: 6 },
+              { id: 3, cmd: "git log --oneline", hits: 4 },
+            ]);
+          if (cmd === "list_path_commands") return Promise.resolve(["git", "docker", "ls", "tui", "repl", "vim"]);
+          if (cmd === "list_shells") return Promise.resolve([{ name: "bash", program: "/bin/bash", args: ["-l"] }]);
+          if (cmd === "list_fonts") return Promise.resolve([]);
+          return Promise.resolve(null);
+        },
+        transformCallback(cb) {
+          return typeof cb === "function" ? cb : undefined;
+        },
+        metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+        plugins: {},
+        postMessage() {},
+      };
+      localStorage.setItem(
+        "opennex-settings",
+        JSON.stringify({ autoMatch: true, suggestSource: "auto", copyOnSelect: false }),
+      );
+      localStorage.removeItem("opennex-suggest-pos");
+      localStorage.removeItem("opennex-palette-pos");
+      localStorage.removeItem("opennex-palette-pin-pos");
+    </script>
+  </head>
+  <body style="margin: 0">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

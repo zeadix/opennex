@@ -1,4 +1,5 @@
 import { webkit } from "playwright";
+const HP = process.env.HARNESS_PORT || "5184";
 const b = await webkit.launch({ headless: true });
 const ctx = await b.newContext({ viewport: { width: 1280, height: 800 } });
 await ctx.addInitScript(() => {
@@ -11,7 +12,7 @@ await ctx.addInitScript(() => {
   localStorage.setItem("opennex-settings", JSON.stringify({ autoMatch: true, followCursor: true }));
 });
 const page = await ctx.newPage();
-await page.goto("http://localhost:5183/test-cursor.html");
+await page.goto(`http://localhost:${HP}/test-cursor.html`);
 await page.waitForTimeout(2500);
 // 打开快捷设置的下拉(聚焦态截图用 hover) + 整体截图
 await page.locator("select").first?.();

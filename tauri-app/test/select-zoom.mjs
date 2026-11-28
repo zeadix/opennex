@@ -3,6 +3,7 @@
 // 用视觉坐标(按 .xterm-screen 的 rect 与列数换算)从 cell(3,2) 拖到
 // cell(17,4),读取 xterm 的 selection 层位置与几何,对比换算误差。
 import { webkit } from "playwright";
+const HP = process.env.HARNESS_PORT || "5184";
 
 async function probe(uiFontSize) {
   const b = await webkit.launch({ headless: true });
@@ -20,7 +21,7 @@ async function probe(uiFontSize) {
     };
   });
   const page = await ctx.newPage();
-  await page.goto(`http://localhost:5183/test-cursor.html?uifs=${uiFontSize}`);
+  await page.goto(`http://localhost:${HP}/test-cursor.html?uifs=${uiFontSize}`);
   await page.waitForTimeout(9000);
   // 鼠标拖选(视觉坐标):从 cell(3,2) 拖到 cell(17,4)
   const drag = await page.evaluate(() => {
