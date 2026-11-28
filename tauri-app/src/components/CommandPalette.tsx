@@ -8,6 +8,8 @@ export interface CommandItem {
   title: string;
   /** 次要说明(分组名 / 英文名),参与搜索。 */
   hint?: string;
+  /** 英文别名(程序员混输 theme/ssh/copy 也能命中;界面语言非英文时提供)。 */
+  alias?: string;
   /** 展示用的快捷键(来自实际绑定)。 */
   shortcut?: string;
   run: () => void;
@@ -21,6 +23,8 @@ export function scoreCommand(item: CommandItem, q: string): number | null {
   if (t.includes(query)) return 3000 - t.indexOf(query);
   if ((item.shortcut ?? "").toLowerCase().includes(query)) return 2000;
   if ((item.hint ?? "").toLowerCase().includes(query)) return 1000;
+  const alias = (item.alias ?? "").toLowerCase();
+  if (alias && alias.includes(query)) return 800;
   // 子序列(gi → G it st atus 之类缩写输入)
   let i = 0;
   for (const ch of t) {

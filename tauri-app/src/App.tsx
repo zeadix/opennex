@@ -51,29 +51,30 @@ import CommandPalette, { loadRecentCommands, recordRecentCommand, type CommandIt
 import { SHORTCUT_ACTIONS, shortcutLabel } from "./shortcuts/shortcuts";
 import HistoryOverlay from "./terminal/HistoryOverlay";
 
-/** 首启提示文案:轻点 Alt / 命令面板 / 拖标签分屏。快捷键从实际绑定读取。 */
+/** 首启提示文案(小贴士,避免与教程「快速上手」撞名):轻点 Alt / 命令面板 /
+ * 拖标签分屏。快捷键从实际绑定读取。 */
 function firstRunHints(lang: Lang, bs: Record<ShortcutAction, string>): { title: string; tips: string[]; ok: string } {
   const alt = bs.historyMenu || "Alt";
   const cp = bs.commandPalette || "Ctrl+Shift+P";
   switch (lang) {
     case "zh":
-      return { title: "快速上手", tips: [`轻点 ${alt} 呼出历史指令`, `${cp} 打开命令面板`, "拖动标签即可分屏"], ok: "知道了" };
+      return { title: "小提示", tips: [`轻点 ${alt} 呼出历史指令`, `${cp} 打开命令面板`, "拖动标签即可分屏"], ok: "知道了" };
     case "zh-TW":
-      return { title: "快速上手", tips: [`輕點 ${alt} 呼出歷史指令`, `${cp} 開啟命令面板`, "拖曳標籤即可分割"], ok: "知道了" };
+      return { title: "小提示", tips: [`輕點 ${alt} 呼出歷史指令`, `${cp} 開啟命令面板`, "拖曳標籤即可分割"], ok: "知道了" };
     case "de":
-      return { title: "Schnellstart", tips: [`${alt}-Tipp für den Verlauf`, `${cp} öffnet die Befehlspalette`, "Tabs ziehen zum Teilen"], ok: "Verstanden" };
+      return { title: "Tipps", tips: [`${alt}-Tipp für den Verlauf`, `${cp} öffnet die Befehlspalette`, "Tabs ziehen zum Teilen"], ok: "Verstanden" };
     case "fr":
-      return { title: "Démarrage rapide", tips: [`Touchez ${alt} pour l'historique`, `${cp} ouvre la palette`, "Glissez les onglets pour diviser"], ok: "Compris" };
+      return { title: "Astuces", tips: [`Touchez ${alt} pour l'historique`, `${cp} ouvre la palette`, "Glissez les onglets pour diviser"], ok: "Compris" };
     case "ja":
-      return { title: "クイックスタート", tips: [`${alt} 単押しで履歴パレット`, `${cp} でコマンドパレット`, "タブをドラッグで分割"], ok: "了解" };
+      return { title: "ヒント", tips: [`${alt} 単押しで履歴パレット`, `${cp} でコマンドパレット`, "タブをドラッグで分割"], ok: "了解" };
     case "it":
-      return { title: "Avvio rapido", tips: [`Tocca ${alt} per la cronologia`, `${cp} apre la palette`, "Trascina le schede per dividere"], ok: "Ho capito" };
+      return { title: "Suggerimenti", tips: [`Tocca ${alt} per la cronologia`, `${cp} apre la palette`, "Trascina le schede per dividere"], ok: "Ho capito" };
     case "ko":
-      return { title: "빠른 시작", tips: [`${alt} 단독 탭으로 기록 팔레트`, `${cp} 명령 팔레트`, "탭을 드래그해 분할"], ok: "알겠어요" };
+      return { title: "팁", tips: [`${alt} 단독 탭으로 기록 팔레트`, `${cp} 명령 팔레트`, "탭을 드래그해 분할"], ok: "알겠어요" };
     case "hi":
-      return { title: "तेज़ शुरुआत", tips: [`इतिहास के लिए ${alt} टैप करें`, `${cp} कमांड पैलेट`, "विभाजित करने के लिए टैब खींचें"], ok: "समझ गया" };
+      return { title: "सुझाव", tips: [`इतिहास के लिए ${alt} टैप करें`, `${cp} कमांड पैलेट`, "विभाजित करने के लिए टैब खींचें"], ok: "समझ गया" };
     default:
-      return { title: "Quick start", tips: [`Tap ${alt} for command history`, `${cp} opens the command palette`, "Drag tabs to split panes"], ok: "Got it" };
+      return { title: "Tips", tips: [`Tap ${alt} for command history`, `${cp} opens the command palette`, "Drag tabs to split panes"], ok: "Got it" };
   }
 }
 
@@ -927,12 +928,14 @@ export default function App() {
   const TL = t(lang);
   const commandItems: CommandItem[] = (() => {
     const bs = loadShortcuts();
+    const enTitles = panelTitles("en");
     const items: CommandItem[] = [];
     // 快捷键动作(与设置页同一份清单;终端专属三键经事件路由到聚焦终端)
     for (const a of SHORTCUT_ACTIONS) {
       items.push({
         id: `action:${a.id}`,
         title: shortcutLabel(a.id, lang),
+        alias: lang !== "en" ? shortcutLabel(a.id, "en") : undefined,
         shortcut: bs[a.id] || undefined,
         run: () => {
           if (a.id === "terminalInterrupt") window.dispatchEvent(new CustomEvent("opennex-terminal-interrupt"));
@@ -944,21 +947,37 @@ export default function App() {
     }
     // 工具面板 + 侧栏 + 工作区动作
     for (const pnl of MAIN_PANELS) {
-      items.push({ id: `panel:${pnl}`, title: titles[pnl] ?? pnl, run: () => togglePanelRef.current(pnl) });
+      items.push({
+        id: `panel:${pnl}`,
+        title: titles[pnl] ?? pnl,
+        alias: lang !== "en" ? enTitles[pnl] : undefined,
+        run: () => togglePanelRef.current(pnl),
+      });
     }
-    items.push({ id: "panel:nav", title: titles.nav, shortcut: bs.toggleSidebar || undefined, run: () => togglePanelRef.current("nav") });
+    items.push({
+      id: "panel:nav",
+      title: titles.nav,
+      alias: lang !== "en" ? enTitles.nav : undefined,
+      shortcut: bs.toggleSidebar || undefined,
+      run: () => togglePanelRef.current("nav"),
+    });
     items.push({ id: "ws:new", title: TL.newWorkspace, run: () => createWorkspace() });
     items.push({ id: "ws:save", title: TL.saveLayout, shortcut: bs.saveLayout || undefined, run: () => saveLayoutRef.current() });
     items.push({ id: "ws:load", title: TL.loadLayout, run: () => loadLayout() });
     // 主题 / 语言 / 页面
     for (const th of allThemes()) {
-      items.push({ id: `theme:${th.id}`, title: th.name, hint: TL.theme, run: () => setThemeId(th.id) });
+      items.push({ id: `theme:${th.id}`, title: th.name, hint: TL.theme, alias: lang !== "en" ? "theme" : undefined, run: () => setThemeId(th.id) });
     }
     for (const l of LANGS) {
-      items.push({ id: `lang:${l.id}`, title: l.label, hint: TL.language, run: () => setLang(l.id) });
+      items.push({ id: `lang:${l.id}`, title: l.label, hint: TL.language, alias: lang !== "en" ? "language" : undefined, run: () => setLang(l.id) });
     }
     for (const p of ["settings", "tutorial", "about", "update", "remote", "remote-wan"] as const) {
-      items.push({ id: `page:${p}`, title: titles[p] ?? p, run: () => openPageRef.current(p) });
+      items.push({
+        id: `page:${p}`,
+        title: titles[p] ?? p,
+        alias: lang !== "en" ? enTitles[p] ?? p : undefined,
+        run: () => openPageRef.current(p),
+      });
     }
     // 最近使用优先
     const recent = loadRecentCommands();
@@ -1067,7 +1086,7 @@ export default function App() {
         </div>
       )}
       {showHints && hintsReady && (
-        <div className="animate-fade-up fixed bottom-4 right-4 z-[8400] w-[320px] rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 shadow-[var(--shadow-lift)]">
+        <div className="animate-fade-up fixed bottom-4 right-4 z-[6500] w-[320px] rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 shadow-[var(--shadow-lift)]">
           <div className="mb-2 text-[13px] font-semibold">{firstRunHints(lang, loadShortcuts()).title}</div>
           <ul className="space-y-1.5">
             {firstRunHints(lang, loadShortcuts()).tips.map((tip, i) => (

@@ -1,5 +1,6 @@
 import { useI18n } from '../i18n-context';
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { FiLock } from "react-icons/fi";
 
 /** Full-cover unlock overlay for a locked workspace. Renders an in-pane
@@ -30,9 +31,11 @@ export default function LockOverlay({
     if (!ok) fail();
   };
 
-  return (
+  // 全窗遮罩(portal 到 body,fixed 顶层):锁定要盖住顶栏/侧栏/所有浮窗,
+  // 只盖终端区等于告诉用户这个功能是装饰。
+  return createPortal(
     <div
-      className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 bg-[var(--bg)]/95"
+      className="fixed inset-0 z-[8900] flex flex-col items-center justify-center gap-4 bg-[var(--bg)]/95"
       style={{ backdropFilter: "blur(2px)" }}
     >
       <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)]">
@@ -66,6 +69,7 @@ export default function LockOverlay({
       <style>{`
         @keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-6px)} 75%{transform:translateX(6px)} }
       `}</style>
-    </div>
+    </div>,
+    document.body,
   );
 }
