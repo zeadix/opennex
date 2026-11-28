@@ -37,6 +37,24 @@ export function beginOverlayDrag(e: React.MouseEvent, apply: (x: number, y: numb
   window.addEventListener("mouseup", up);
 }
 import { invoke } from "./tauri";
+import { mixColors } from "../theme/themes";
+
+/** 搜索高亮装饰色:以当前终端底色为基色调入黄色——深色主题得到暗黄底
+ * (浅色文字仍可读),浅色主题得到淡黄底(深色文字仍可读)。decorations
+ * 要求不透明 #RRGGBB,不能用半透明叠加。 */
+function searchDecorations() {
+  const raw = getComputedStyle(document.documentElement)
+    .getPropertyValue("--term-background")
+    .trim();
+  const m = /^#([0-9a-fA-F]{6})$/.exec(raw);
+  const base = m ? m[0] : "#101418";
+  return {
+    matchBackground: mixColors(base, "#ffd21e", 0.42),
+    matchOverviewRuler: mixColors(base, "#ffd21e", 0.8),
+    activeMatchBackground: mixColors(base, "#ffad1e", 0.66),
+    activeMatchColorOverviewRuler: "#ffad1e",
+  };
+}
 
 import "@xterm/xterm/css/xterm.css";
 
@@ -168,6 +186,8 @@ function WorkspaceTerminalPane({
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  // 搜索命中计数(来自 SearchAddon 事件),转发给搜索条显示 2/3 或「无结果」。
+  const [searchRes, setSearchRes] = useState<{ index: number; count: number } | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   /** 字号/字体变化后的重适配入口（big effect 内赋值）。 */
   /** 重绘补偿入口 ref:终端 effect 内赋值实现,fitAndSync 等跨作用
@@ -336,6 +356,11 @@ function WorkspaceTerminalPane({
     let disposed = false;
     let rows = term.rows;
     let cols = term.cols;
+
+    // 命中计数(2/3)→ 搜索条;该事件仅在传入 decorations 时才会触发。
+    search.onDidChangeResults((r) => {
+      if (!disposed) setSearchRes({ index: r.resultIndex, count: r.resultCount });
+    });
 
     // 字号/字体变化（font effect 与 Ctrl+滚轮）后的重适配入口：
     // 执行命令后的延迟历史刷新定时器（IIFE 内登记，清理在这里）。
@@ -1165,11 +1190,20 @@ function WorkspaceTerminalPane({
       })()}
       {searchOpen && (
         <SearchBar
-          onSearch={(q) => (q ? searchRef.current?.findNext(q) : searchRef.current?.clearDecorations())}
-          onNext={() => searchRef.current?.findNext("")}
-          onPrev={() => searchRef.current?.findPrevious("")}
+          res={searchRes}
+          onSearch={(q) => {
+            if (!q) {
+              searchRef.current?.clearDecorations();
+              setSearchRes(null);
+              return;
+            }
+            searchRef.current?.findNext(q, { decorations: searchDecorations() });
+          }}
+          onNext={() => void searchRef.current?.findNext("", { decorations: searchDecorations() })}
+          onPrev={() => void searchRef.current?.findPrevious("", { decorations: searchDecorations() })}
           onClose={() => {
             searchRef.current?.clearDecorations();
+            setSearchRes(null);
             setSearchOpen(false);
             termRef.current?.focus();
           }}

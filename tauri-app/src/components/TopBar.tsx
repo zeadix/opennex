@@ -125,7 +125,7 @@ export default function TopBar({
       ref={barRef}
       className="relative z-[8000] flex h-10 shrink-0 items-center gap-0.5 border-b border-[var(--border)] bg-[var(--bg-panel)] px-2"
     >
-      <span className="glow-text mr-2 font-mono text-[12px] font-bold">OpenNex</span>
+      <span className="mr-2 font-mono text-[12px] font-bold text-[var(--accent)]">OpenNex</span>
       {menus.map((m) => (
         <div key={m.label} className="relative">
           {m.onClick && !m.items ? (

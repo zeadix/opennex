@@ -236,6 +236,93 @@ function withAlpha(color: string, alpha: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
 }
 
+// ---- 对比度守卫 ----------------------------------------------------------
+// 内置 10 套主题里,弱文字/次要文字对三种表面底色的对比度只有 2.35–3.85:1
+// (WCAG AA 要求 4.5:1)。载入主题时把这些颜色向主题正文色混合,直到对最不利
+// 表面(三种底色中对比度最低者)达标;浅色主题的强调色同理加深。主题保存的
+// 原始值不变,只影响实际显示——自定义主题无需手动修正。
+
+function hexToRgb(color: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{6})$/i.exec(color.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function toHex(rgb: [number, number, number]): string {
+  const h = (v: number) =>
+    Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, "0");
+  return `#${h(rgb[0])}${h(rgb[1])}${h(rgb[2])}`;
+}
+
+/** 线性混合两个颜色:t=0 返回 a,t=1 返回 b;任一不可解析则原样返回 a。 */
+export function mixColors(a: string, b: string, t: number): string {
+  const pa = hexToRgb(a);
+  const pb = hexToRgb(b);
+  if (!pa || !pb) return a;
+  return toHex([
+    pa[0] + (pb[0] - pa[0]) * t,
+    pa[1] + (pb[1] - pa[1]) * t,
+    pa[2] + (pb[2] - pa[2]) * t,
+  ]);
+}
+
+/** WCAG 相对亮度(0–1)。 */
+function relLum(color: string): number {
+  const c = hexToRgb(color);
+  if (!c) return 0.5;
+  const [r, g, b] = c.map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG 对比度(1–21)。 */
+export function contrastRatio(a: string, b: string): number {
+  const la = relLum(a);
+  const lb = relLum(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+export const CONTRAST_TARGET = 4.5;
+
+/** 把 fg 向 toward 逐步混合,直到对 surfaces 中最不利者的对比度 ≥ target
+ * (或已完全变成 toward)。 */
+export function ensureContrast(
+  fg: string,
+  toward: string,
+  surfaces: string[],
+  target: number = CONTRAST_TARGET,
+): string {
+  if (!hexToRgb(fg) || !hexToRgb(toward)) return fg;
+  const worst = (c: string) =>
+    Math.min(...surfaces.map((s) => contrastRatio(c, s)));
+  let color = fg;
+  for (let t = 0.04; worst(color) < target && t <= 1; t += 0.04) {
+    color = mixColors(fg, toward, t);
+  }
+  return color;
+}
+
+/** 一套主题色的守卫结果:弱文字 / 次要文字 / 强调色保证 ≥4.5:1。 */
+export function guardedColors(
+  colors: ThemeColors,
+): Pick<ThemeColors, "textFaint" | "textDim" | "accent"> {
+  const surfaces = [colors.bg, colors.bgPanel, colors.bgElevated];
+  return {
+    textFaint: ensureContrast(colors.textFaint, colors.text, surfaces),
+    textDim: ensureContrast(colors.textDim, colors.text, surfaces),
+    accent: ensureContrast(colors.accent, colors.text, surfaces),
+  };
+}
+
+/** 适合放在 `color` 上的文字颜色(按亮度选深/浅),用于主题色背景上的
+ * 按钮/徽标,避免写死深浅色。 */
+export function textOn(color: string): "#101214" | "#ffffff" {
+  return relLum(color) > 0.35 ? "#101214" : "#ffffff";
+}
+
 /** Derive a terminal palette from UI colors (preset themes without an
  * explicit term palette). */
 export function deriveTerm(t: Theme): TermPalette {
@@ -311,6 +398,12 @@ export function applyThemeObject(theme: Theme) {
   for (const [k, v] of Object.entries(theme.colors)) {
     root.style.setProperty(`--${k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())}`, v);
   }
+  // 对比度守卫:显示层的弱文字/次要文字/强调色保证 ≥4.5:1(原始主题值
+  // 不变)。浅色主题的强调色会自动加深到可作正文使用的程度。
+  const guarded = guardedColors(theme.colors);
+  root.style.setProperty("--text-faint", guarded.textFaint);
+  root.style.setProperty("--text-dim", guarded.textDim);
+  root.style.setProperty("--accent", guarded.accent);
   // Native controls (select popups, scrollbars, form widgets) must match
   // the theme's light/dark nature, or their default scheme fights the UI.
   root.style.setProperty("color-scheme", theme.dark ? "dark" : "light");

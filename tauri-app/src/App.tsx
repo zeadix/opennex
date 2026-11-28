@@ -114,23 +114,20 @@ export default function App() {
     [],
   );
 
-  /** Open (or focus) a floating page window, cascading from center. */
+  /** 每类浮窗记住上次位置(会话内);重开时回到原位而不是层叠偏移。 */
+  const lastWinPos = useRef<Record<string, { x: number; y: number }>>({});
+  /** Open (or focus) a floating page window, centered by default. */
   const openWindow = (id: string, title: string, w = 620, h = 680) => {
     setWindows((prev) => {
       const existing = prev.find((x) => x.id === id);
       const maxZ = prev.reduce((m, x) => Math.max(m, x.z), 0);
       if (existing) return prev.map((x) => (x.id === id ? { ...x, z: maxZ + 1 } : x));
       const vw = window.innerWidth, vh = window.innerHeight;
-      const n = prev.length;
-      return [
-        ...prev,
-        {
-          id, title, w, h,
-          x: Math.max(8, (vw - w) / 2 + n * 28),
-          y: Math.max(8, (vh - h) / 2 - 20 + n * 24),
-          z: maxZ + 1,
-        },
-      ];
+      const last = lastWinPos.current[id];
+      // 默认居中;记住的位置夹回视口内(窗口尺寸可能已变化)。
+      const x = Math.min(Math.max(8, last?.x ?? (vw - w) / 2), Math.max(8, vw - w - 8));
+      const y = Math.min(Math.max(8, last?.y ?? (vh - h) / 2 - 20), Math.max(8, vh - 120));
+      return [...prev, { id, title, w, h, x, y, z: maxZ + 1 }];
     });
   };
   const closeWindow = (id: string) => setWindows((prev) => prev.filter((x) => x.id !== id));
@@ -141,8 +138,28 @@ export default function App() {
       if (!target || target.z === maxZ) return prev;
       return prev.map((x) => (x.id === id ? { ...x, z: maxZ + 1 } : x));
     });
-  const moveWindow = (id: string, nx: number, ny: number) =>
+  const moveWindow = (id: string, nx: number, ny: number) => {
+    lastWinPos.current[id] = { x: nx, y: ny };
     setWindows((prev) => prev.map((x) => (x.id === id ? { ...x, x: nx, y: ny } : x)));
+  };
+
+  // Esc 关闭最上层浮窗。终端握住了 Esc(vim/less 等)时不抢——焦点在
+  // .xterm 里产生的按键一律放行;浮窗内部的对话框(如 PromptDialog)先
+  // 处理并 stopPropagation,也不会误关整窗。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const el = e.target as HTMLElement | null;
+      if (el && el.closest(".xterm")) return;
+      setWindows((prev) => {
+        if (!prev.length) return prev;
+        const top = prev.reduce((m, x) => (x.z > m.z ? x : m));
+        return prev.filter((x) => x.id !== top.id);
+      });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // ---- workspaces own only terminal layouts -------------------------------------
   const [workspaces, setWorkspaces] = useState<Workspace[]>(loadWorkspaces);

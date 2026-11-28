@@ -48,7 +48,11 @@ export default function PromptDialog({
           onChange={(e) => setVal(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") submit();
-            else if (e.key === "Escape") onCancel();
+            else if (e.key === "Escape") {
+              // 只取消对话框:阻止冒泡到 App 的「Esc 关最上层浮窗」。
+              e.stopPropagation();
+              onCancel();
+            }
           }}
           className="dialog-input"
         />

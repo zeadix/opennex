@@ -11,18 +11,16 @@ export default function AboutPage({ lang, embedded = false }: { lang: Lang; embe
     <div className={embedded ? "min-w-0" : "h-full overflow-y-auto p-3"}>
       <div className="w-full min-w-0">
         <div className="mb-5 flex items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--accent-dim)] font-mono text-[20px] font-bold text-[var(--accent)]">
-            N
-          </div>
+          <img src="/app-icon.png" alt="OpenNex" className="h-12 w-12 rounded-xl" draggable={false} />
           <div className="min-w-0">
-            <div className="glow-text text-[18px] font-bold">OpenNex</div>
+            <div className="text-[18px] font-bold">OpenNex</div>
             <div className="font-mono text-[11px] text-[var(--text-faint)]">v{version}</div>
           </div>
         </div>
         <p className="mb-4 text-[12.5px] leading-relaxed text-[var(--text-dim)]">
           {T.sAboutIntro}
         </p>
-        <section className="rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+        <section className="border-t border-[var(--border-soft)] pt-4">
           <h3 className="mb-2 text-[12px] font-semibold text-[var(--text-dim)]">
             {T.sCurrentNotes}
           </h3>
@@ -39,11 +37,15 @@ export default function AboutPage({ lang, embedded = false }: { lang: Lang; embe
             </p>
           )}
         </section>
-        <section className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4 text-[12px] leading-relaxed">
+        <section className="mt-4 border-t border-[var(--border-soft)] pt-4 text-[12px] leading-relaxed">
           <div className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
-            <div>
+            <div className="min-w-0">
               <span className="text-[var(--text-faint)]">{T.sAuthor}: </span>
-              KunPeng.Wang · <a className="break-all text-[var(--accent)] hover:underline" href="mailto:msr.rsm@qq.com">msr.rsm@qq.com</a>
+              KunPeng.Wang
+              {/* 邮箱独立成行且不折行:不再在词中间断开。 */}
+              <div>
+                <a className="text-[var(--accent)] hover:underline" href="mailto:msr.rsm@qq.com">msr.rsm@qq.com</a>
+              </div>
             </div>
             <div>
               <span className="text-[var(--text-faint)]">{T.sLicense}: </span>

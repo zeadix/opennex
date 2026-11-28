@@ -126,8 +126,9 @@ for (const [i, cat] of ["通用", "外观", "快捷键", "锁定", "关于"].ent
   await shot(`settings-${cat}`);
 }
 await page.keyboard.press("Escape"); await wait(300);
-console.log("按 Esc 后设置窗口仍在:", (await page.locator('button[title="关闭"] >> visible=true').count()) > 0);
-await closeWindows();
+const leftWins = await page.locator('button[title="关闭"] >> visible=true').count();
+console.log("按 Esc 后设置窗口已关闭:", leftWins === 0);
+if (leftWins > 0) await closeWindows();
 
 // ── E. 帮助下的三个页面 + 远程控制 ──
 for (const [idx, name] of [[0, "tutorial"], [1, "update"], [2, "about"]]) {

@@ -239,15 +239,13 @@ img, svg { -webkit-user-drag: none; }
    Per design feedback: view-panel tabs are the small ones, terminal
    tabs are the big ones, 3px top corners on all tabs. */
 .flexlayout__tab_button {
-  border-radius: 3px 3px 0 0;
+  border-radius: 4px 4px 0 0;
   font-size: 13px;
-  padding-top: 3px;
-  padding-bottom: 3px;
+  padding: 3px 8px;
 }
 .term-dock .flexlayout__tab_button {
   font-size: 14px;
-  padding-top: 4px;
-  padding-bottom: 4px;
+  padding: 4px 10px;
 }
 .term-dock .flexlayout__tab_button_content {
   line-height: 1.25;
@@ -255,6 +253,8 @@ img, svg { -webkit-user-drag: none; }
 .term-dock .flexlayout__tabset_tabbar_outer {
   font-size: 14px;
   min-height: 26px;
+  /* 标签条与窗框之间留出呼吸边距,标签不再顶着边框。 */
+  padding: 2px 4px 0;
 }
 .term-dock .flexlayout__tab_button:hover {
   background: var(--bg-hover);
@@ -263,13 +263,6 @@ img, svg { -webkit-user-drag: none; }
   background: var(--accent-soft);
   color: var(--accent);
   border-radius: 3px 3px 0 0;
-}
-
-.glow-text {
-  background: linear-gradient(120deg, var(--accent), #ff7a4a);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
 }
 
 .dialog-input {
@@ -313,26 +306,19 @@ img, svg { -webkit-user-drag: none; }
 .ctx-item:disabled { opacity: 0.35; cursor: default; }
 .ctx-item:disabled:hover { background: transparent; color: var(--text-dim); }
 
-/* ── react-bits style flourishes ─────────────────────────────── */
+/* ── 动效 ────────────────────────────────────────────────────── */
 @keyframes fade-up {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
-}
-@keyframes glow-pulse {
-  0%, 100% { box-shadow: 0 0 12px var(--accent-dim); }
-  50% { box-shadow: 0 0 26px var(--accent-dim); }
 }
 
 .animate-fade-up {
   animation: fade-up 0.22s ease-out both;
 }
 .card-glow {
-  transition: border-color 0.2s, box-shadow 0.2s;
+  /* 已去装饰:悬停只做中性的描边反馈,不再发光。 */
+  transition: border-color 0.2s;
 }
 .card-glow:hover {
-  border-color: var(--accent);
-  box-shadow: 0 0 18px var(--accent-dim);
-}
-.glow-pulse {
-  animation: glow-pulse 2.4s ease-in-out infinite;
+  border-color: var(--text-faint);
 }

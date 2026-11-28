@@ -5,7 +5,7 @@ import { FiLock } from "react-icons/fi";
 /** Full-cover unlock overlay for a locked workspace. Renders an in-pane
  * password box; errors shake + red. `mode` is "unlock" (verify against
  * stored hash) or "set" (first-time, stores the hash).
- * 视觉对齐官网设计稿：琥珀色锁徽标 + 斜纹遮罩 + 居中密码点。 */
+ * 视觉跟随主题 token:无独立配色、无光晕/斜纹装饰。 */
 export default function LockOverlay({
   mode,
   onSubmit,
@@ -33,20 +33,10 @@ export default function LockOverlay({
   return (
     <div
       className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 bg-[var(--bg)]/95"
-      style={{
-        backgroundImage:
-          "radial-gradient(340px 150px at 50% 42%, rgba(217, 164, 65, 0.14), transparent 75%), repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.02) 0 10px, transparent 10px 20px)",
-        backdropFilter: "blur(2px)",
-      }}
+      style={{ backdropFilter: "blur(2px)" }}
     >
-      <div
-        className="flex h-14 w-14 items-center justify-center rounded-2xl border animate-[lock-glow_2.4s_ease-in-out_infinite]"
-        style={{
-          borderColor: "rgba(217, 164, 65, 0.55)",
-          background: "rgba(217, 164, 65, 0.14)",
-        }}
-      >
-        <FiLock size={24} style={{ color: "#d9a441" }} />
+      <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)]">
+        <FiLock size={24} className="text-[var(--accent)]" />
       </div>
       <div className="text-[15px] font-semibold">
         {mode === "set" ? T.uSetLockPassword : T.uWorkspaceLocked}
@@ -61,13 +51,12 @@ export default function LockOverlay({
             setError(false);
           }}
           onKeyDown={(e) => e.key === "Enter" && submit()}
-          className="w-60 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-center text-[14px] tracking-[0.4em] outline-none transition-colors focus:border-[#d9a441]"
+          className="w-60 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 text-center text-[14px] tracking-[0.4em] outline-none transition-colors focus:border-[var(--accent)]"
           style={{ userSelect: "text" }}
           placeholder="••••••"
         />
         <button
-          className="rounded-md px-4 py-2 text-[12px] font-semibold text-[#17191c] transition-all hover:brightness-110"
-          style={{ background: "#d9a441" }}
+          className="rounded-md bg-[var(--text)] px-4 py-2 text-[12px] font-semibold text-[var(--bg)] transition-all hover:opacity-90"
           onClick={submit}
         >
           {mode === "set" ? T.set : T.uUnlockAction}
@@ -76,7 +65,6 @@ export default function LockOverlay({
       {error && <div className="text-[12px] text-[var(--danger)]">{T.uPasswordError}</div>}
       <style>{`
         @keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-6px)} 75%{transform:translateX(6px)} }
-        @keyframes lock-glow { 0%,100%{ box-shadow: 0 0 14px rgba(217, 164, 65, 0.35); } 50%{ box-shadow: 0 0 30px rgba(217, 164, 65, 0.55); } }
       `}</style>
     </div>
   );

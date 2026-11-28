@@ -115,6 +115,7 @@ const zh = {
   agentTitle: "Agent · 命令规划执行",
   stableTag: "稳定版",
   searchPh: "搜索…",
+  noResults: "无结果",
 };
 
 // Complete translations of the base dictionary, in the same key order.
@@ -212,6 +213,7 @@ const zhTW: typeof zh = {
   agentTitle: "代理 · 指令規劃與執行",
   stableTag: "穩定版",
   searchPh: "搜尋…",
+  noResults: "無結果",
 };
 
 const en: typeof zh = {
@@ -308,6 +310,7 @@ const en: typeof zh = {
   agentTitle: "Agent · command planning and execution",
   stableTag: "Stable",
   searchPh: "Search…",
+  noResults: "No results",
 };
 
 const de: typeof zh = {
@@ -404,6 +407,7 @@ const de: typeof zh = {
   agentTitle: "Agent · Befehle planen und ausführen",
   stableTag: "Stabile Version",
   searchPh: "Suchen…",
+  noResults: "Keine Treffer",
 };
 
 const fr: typeof zh = {
@@ -500,6 +504,7 @@ const fr: typeof zh = {
   agentTitle: "Agent · planification et exécution de commandes",
   stableTag: "Version stable",
   searchPh: "Rechercher…",
+  noResults: "Aucun résultat",
 };
 
 const ja: typeof zh = {
@@ -596,6 +601,7 @@ const ja: typeof zh = {
   agentTitle: "エージェント · コマンドの計画と実行",
   stableTag: "安定版",
   searchPh: "検索…",
+  noResults: "該当なし",
 };
 
 const it: typeof zh = {
@@ -692,6 +698,7 @@ const it: typeof zh = {
   agentTitle: "Agente · pianificazione ed esecuzione comandi",
   stableTag: "Stabile",
   searchPh: "Cerca…",
+  noResults: "Nessun risultato",
 };
 
 const ko: typeof zh = {
@@ -788,6 +795,7 @@ const ko: typeof zh = {
   agentTitle: "에이전트 · 명령 계획 및 실행",
   stableTag: "안정 버전",
   searchPh: "검색…",
+  noResults: "결과 없음",
 };
 
 const hi: typeof zh = {
@@ -884,6 +892,7 @@ const hi: typeof zh = {
   agentTitle: "एजेंट · कमांड की योजना और निष्पादन",
   stableTag: "स्थिर संस्करण",
   searchPh: "खोजें…",
+  noResults: "कोई परिणाम नहीं",
 };
 
 const PARTIALS: Partial<Record<Lang, typeof zh>> = {

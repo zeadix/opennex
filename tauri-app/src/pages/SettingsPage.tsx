@@ -251,7 +251,7 @@ export default function SettingsPage({
             <>
               <section>
                 <h2 className="mb-3 text-[15px] font-semibold">{T.sCommands}</h2>
-                <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+                <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-[12px] text-[var(--text-dim)]">{T.sHistoryCap}</span>
                     <select
@@ -268,10 +268,10 @@ export default function SettingsPage({
                     </select>
                   </div>
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-[12px] text-[var(--text-dim)]">{T.history}</span>
+                    <span className="text-[12px] text-[var(--text-dim)]">{T.history} · {T.uCurrentTerminal}</span>
                     <button
                       className="rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)] hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
-                      title={T.uDeleteRecord}
+                      title={T.uClearHistory}
                       onClick={() => {
                         const sid = focusedSlot.value;
                         if (sid) void invoke("clear_history", { sessionId: String(sid) });
@@ -285,7 +285,7 @@ export default function SettingsPage({
 
               <section>
                 <h2 className="mb-3 text-[15px] font-semibold">{t0.defaultShellSection}</h2>
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+                <div>
                   {shells.length === 0 ? (
                     <div className="text-[12px] text-[var(--text-faint)]">{T.sShellsReadFail}</div>
                   ) : (
@@ -314,7 +314,7 @@ export default function SettingsPage({
             <>
               <section>
                 <h2 className="mb-3 text-[15px] font-semibold">{T.sFonts}</h2>
-                <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+                <div className="space-y-3">
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <span className="text-[12px] text-[var(--text-dim)]">
                       {T.sUseThemeFont}（{T.sUseThemeFontHint}）
@@ -382,7 +382,7 @@ export default function SettingsPage({
 
               <section>
                 <h2 className="mb-3 text-[15px] font-semibold">{t0.theme}</h2>
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+                <div>
                   <div className="mb-2 flex items-center justify-between text-[12px] text-[var(--text-dim)]">
                     <span>{T.sThemeManage}</span>
                     <button
@@ -437,7 +437,7 @@ export default function SettingsPage({
                 <h2 className="mb-3 text-[15px] font-semibold">
                   {lang === "zh" || lang === "zh-TW" ? "背景图片" : "Background image"}
                 </h2>
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+                <div>
                   {settings.bgImageData ? (
                     <img
                       src={settings.bgImageData}
@@ -529,7 +529,7 @@ export default function SettingsPage({
               {draft && (
                 <section>
                   <h2 className="mb-3 text-[15px] font-semibold">{T.sEditTheme}（{T.sLivePreview}）</h2>
-                  <div className="space-y-4 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+                  <div className="space-y-4">
                     <div className="flex items-center gap-2">
                       <input
                         value={draft.name}
@@ -661,7 +661,7 @@ export default function SettingsPage({
           {cat === "shortcuts" && (
             <section>
               <h2 className="mb-3 text-[15px] font-semibold">{t0.shortcuts}</h2>
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+              <div>
                 <p className="mb-3 text-[11px] text-[var(--text-faint)]">
                   {lang === "zh" || lang === "zh-TW"
                     ? "点击快捷键名称后按下新按键即可修改"
@@ -698,7 +698,7 @@ export default function SettingsPage({
           {cat === "lock" && (
             <section>
               <h2 className="mb-3 text-[15px] font-semibold">{t0.lockSection}</h2>
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+              <div>
                 <div className="mb-2 flex items-center gap-1.5 text-[12px] text-[var(--text-dim)]">
                   <FiLock size={13} /> {t0.lockAllHint}
                 </div>
