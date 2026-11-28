@@ -8,12 +8,15 @@ import { focusedSlot } from "../terminal/registry";
 import type { ShellInfo } from "../shells";
 import { invoke } from "../terminal/tauri";
 import {
-  DEFAULT_SHORTCUTS,
-  SHORTCUT_ACTIONS,
+  SHORTCUT_GROUPS,
+  shortcutLabel,
   loadShortcuts,
+  loadScheme,
   saveShortcuts,
+  saveScheme,
   invalidateShortcutsCache,
   ShortcutAction,
+  ShortcutScheme,
 } from "../shortcuts/shortcuts";
 import {
   allThemes,
@@ -202,11 +205,29 @@ export default function SettingsPage({
 
   // ---- shortcuts --------------------------------------------------------
   const [shortcuts, setShortcuts] = useState(loadShortcuts);
+  const [scheme, setScheme] = useState<ShortcutScheme>(loadScheme);
+  const zhLang = lang === "zh" || lang === "zh-TW";
+  const L = lang as Lang;
+  /** 与其他动作冲突(同一键位)时返回该动作 id——录制器标红、拒绝保存。 */
+  const conflictOf = (action: ShortcutAction, binding: string): ShortcutAction | null => {
+    if (!binding) return null;
+    for (const [other, b] of Object.entries(shortcuts) as [ShortcutAction, string][]) {
+      if (other !== action && b === binding) return other;
+    }
+    return null;
+  };
   const updateShortcut = (action: ShortcutAction, binding: string) => {
+    if (conflictOf(action, binding)) return; // 冲突:标红并拒绝保存
     const next = { ...shortcuts, [action]: binding };
     setShortcuts(next);
-    saveShortcuts(next);
+    saveShortcuts(next); // 缺省 scheme = custom
     invalidateShortcutsCache();
+  };
+  const applyScheme = (s: ShortcutScheme) => {
+    saveScheme(s);
+    invalidateShortcutsCache();
+    setScheme(s);
+    setShortcuts(loadShortcuts());
   };
 
   // ---- lock management -------------------------------------------------
@@ -662,34 +683,67 @@ export default function SettingsPage({
             <section>
               <h2 className="mb-3 text-[15px] font-semibold">{t0.shortcuts}</h2>
               <div>
-                <p className="mb-3 text-[11px] text-[var(--text-faint)]">
-                  {lang === "zh" || lang === "zh-TW"
-                    ? "点击快捷键名称后按下新按键即可修改"
-                    : "Click a binding, then press new keys to rebind"}
-                </p>
-                <div className="space-y-2">
-                  {SHORTCUT_ACTIONS.map((a) => (
-                    <div key={a.id} className="flex items-center justify-between gap-3">
-                      <span className="text-[12px] text-[var(--text-dim)]">
-                        {lang === "zh" || lang === "zh-TW" ? a.labelZh : a.labelEn}
-                      </span>
-                      <ShortcutRecorder
-                        binding={shortcuts[a.id]}
-                        onChange={(b) => updateShortcut(a.id, b)}
-                      />
-                    </div>
-                  ))}
+                {/* 方案切换:终端友好(默认)/ 经典(旧版 egui 键位)。 */}
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <span className="text-[12px] text-[var(--text-dim)]">
+                    {zhLang ? "快捷键方案" : "Shortcut scheme"}
+                  </span>
+                  <select
+                    value={scheme}
+                    onChange={(e) => applyScheme(e.target.value as ShortcutScheme)}
+                    className="rounded-md border border-[var(--border)] px-2 py-1 text-[12px] outline-none"
+                    style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text)" }}
+                  >
+                    <option value="terminal">{zhLang ? "终端友好(推荐)" : "Terminal-friendly (recommended)"}</option>
+                    <option value="classic">{zhLang ? "经典(旧版)" : "Classic (legacy)"}</option>
+                    {scheme === "custom" && <option value="custom">{zhLang ? "自定义" : "Custom"}</option>}
+                  </select>
                 </div>
+                <p className="mb-3 text-[11px] text-[var(--text-faint)]">
+                  {zhLang
+                    ? "点击按键后按下新组合键即可修改;Esc 取消;与其他动作冲突时标红且不保存"
+                    : "Click a binding, then press new keys to rebind; Esc cancels; conflicts are shown in red and not saved"}
+                </p>
+                {SHORTCUT_GROUPS.map((g) => (
+                  <div key={g.id} className="mb-4">
+                    <div className="mb-2 border-b border-[var(--border-soft)] pb-1 text-[12px] font-semibold text-[var(--text-dim)]">
+                      {g.label[L]}
+                    </div>
+                    <div className="space-y-2">
+                      {g.actions.map((id) => {
+                        const conflict = conflictOf(id, shortcuts[id]);
+                        return (
+                          <div key={id} className="flex items-center justify-between gap-3">
+                            <span className="text-[12px] text-[var(--text-dim)]">
+                              {shortcutLabel(id, L)}
+                            </span>
+                            <span className="flex items-center gap-2">
+                              {conflict && (
+                                <span className="text-[10.5px] text-[var(--danger)]">
+                                  {zhLang ? "与「" : "Conflicts with '"}
+                                  {shortcutLabel(conflict, L)}
+                                  {zhLang ? "」冲突" : "'"}
+                                </span>
+                              )}
+                              <ShortcutRecorder
+                                binding={shortcuts[id]}
+                                conflict={conflict ? shortcutLabel(conflict, L) : null}
+                                onChange={(b) => updateShortcut(id, b)}
+                              />
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
                 <button
-                  className="mt-3 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)] hover:text-[var(--text)]"
-                  onClick={() => {
-                    // 恢复默认必须显式落盘：loadShortcuts() 会先读到旧存档。
-                    const defaults = { ...DEFAULT_SHORTCUTS };
-                    setShortcuts(defaults);
-                    saveShortcuts(defaults);
-                  }}
+                  className="mt-1 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)] hover:text-[var(--text)]"
+                  onClick={() => applyScheme(scheme === "classic" ? "classic" : "terminal")}
                 >
-                  {lang === "zh" || lang === "zh-TW" ? "恢复默认按键" : "Reset to defaults"}
+                  {scheme === "classic"
+                    ? zhLang ? "恢复经典方案默认按键" : "Reset to classic defaults"
+                    : zhLang ? "恢复终端友好默认按键" : "Reset to terminal-friendly defaults"}
                 </button>
               </div>
             </section>

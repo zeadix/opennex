@@ -26,7 +26,7 @@ import { useTheme } from "./theme/useTheme";
 import { applyBackgroundImage, getTheme } from "./theme/themes";
 import { useSettings } from "./settings";
 import { loadLang, saveLang, t, Lang } from "./i18n";
-import { loadShortcuts, matchesBinding, type ShortcutAction } from "./shortcuts/shortcuts";
+import { loadShortcuts, matchesBinding, isBareModifier, bareModifierEventKey, consumeMigrationNotice, type ShortcutAction } from "./shortcuts/shortcuts";
 import { activityStore, broadcastGroup, focusedSlot, isEditableOutsideTerminal } from "./terminal/registry";
 import type { ShellInfo } from "./shells";
 import { checkForUpdates, startUpdateCheck, useUpdates } from "./updates";
@@ -62,14 +62,14 @@ const GLOBAL_ORDER: ShortcutAction[] = [
   "lockWorkspace",
   "workspaceNext",
   "workspacePrev",
-  "workspaceUp",
-  "workspaceDown",
   "nextTerminal",
+  "prevTerminal",
   "nextPanel",
   "saveLayout",
   "toggleSidebar",
   "zoomIn",
   "zoomOut",
+  "openSettings",
 ];
 
 async function closeSessions(slots: number[]) {
@@ -100,6 +100,18 @@ export default function App() {
   useEffect(startUpdateCheck, []);
   // AI 定时任务调度器：每秒检查到期的「定时执行命令」任务。
   useEffect(startAiTaskTicker, []);
+  // 一次性：快捷键迁移提示（旧默认已切换为终端友好方案）。
+  useEffect(() => {
+    if (consumeMigrationNotice()) {
+      showToast(
+        lang === "zh" || lang === "zh-TW"
+          ? "快捷键已切换为终端友好方案：复制 Ctrl+Shift+C · 粘贴 Ctrl+Shift+V · 中断 Ctrl+C，可在 设置 → 快捷键 切回经典方案"
+          : "Shortcuts switched to the terminal-friendly scheme: copy Ctrl+Shift+C · paste Ctrl+Shift+V · interrupt Ctrl+C. Switch back in Settings → Shortcuts",
+        6000,
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const showToast = (msg: string, ms = 2200) => {
@@ -514,8 +526,24 @@ export default function App() {
       /* ignore */
     }
   };
+  /** 反向循环终端标签(Ctrl+Shift+Tab)。 */
+  const prevTerminalRef = useRef(() => {});
+  prevTerminalRef.current = () => {
+    try {
+      const set: any = termModel.getNodeById(termTabsetId(termModel));
+      const kids: any[] = set?.getChildren?.() ?? [];
+      if (kids.length < 1) return;
+      const cur = set.getSelectedNode?.() ?? kids[set.getSelected?.() ?? 0];
+      const idx = kids.findIndex((k) => k.getId?.() === cur?.getId?.());
+      termModel.doAction(Actions.selectTab(kids[(idx - 1 + kids.length) % kids.length].getId()));
+    } catch {
+      /* ignore */
+    }
+  };
   const saveLayoutRef = useRef(() => {});
   saveLayoutRef.current = () => saveLayout();
+  const openPageRef = useRef((_p: string) => {});
+  openPageRef.current = (p: string) => openPage(p);
   const togglePanelRef = useRef<(panel: string) => void>(() => {});
   togglePanelRef.current = (panel) => togglePanel(panel);
   const uiFontSizeRef = useRef(settings.uiFontSize);
@@ -558,14 +586,11 @@ export default function App() {
         case "workspacePrev":
           cycleWsRef.current(-1);
           break;
-        case "workspaceUp":
-          cycleWsRef.current(-1);
-          break;
-        case "workspaceDown":
-          cycleWsRef.current(1);
-          break;
         case "nextTerminal":
           nextTerminalRef.current();
+          break;
+        case "prevTerminal":
+          prevTerminalRef.current();
           break;
         case "nextPanel":
           nextPanelRef.current();
@@ -575,6 +600,9 @@ export default function App() {
           break;
         case "toggleSidebar":
           togglePanelRef.current("nav");
+          break;
+        case "openSettings":
+          openPageRef.current("settings");
           break;
         case "zoomIn":
         case "zoomOut": {
@@ -588,22 +616,37 @@ export default function App() {
       }
     };
 
-    // Alt 轻点——「Alt」这个绑定的含义是「单独按一下 Alt」(egui 版的语义,
-    // 移植时丢了):按下后、松开前没按过别的键,松开时才算一次呼出。
-    // 若在按下时就触发,任何 Alt 组合键(readline 的 Alt+B / Alt+. /
-    // Alt+Backspace、opencode 默认的 alt+left/right 切会话…)都会先弹出指令
-    // 面板,紧接着的回车就把选中的历史指令填进了输入行。
-    let altTapArmed = false;
+    // 「轻点」绑定——裸修饰键(默认是 Alt)的含义是「单独按一下」:按下
+    // 后、松开前没按过别的键,松开时才算一次呼出。若在按下时就触发,任何
+    // 组合键(readline 的 Alt+B / Alt+. / Alt+Backspace、opencode 默认的
+    // alt+left/right 切会话…)都会先弹出指令面板,紧接着的回车就把选中的
+    // 历史指令填进了输入行。
+    let tapArmed: { eventKey: string; action: ShortcutAction } | null = null;
+    const tapBinding = (bs: Record<ShortcutAction, string>) => {
+      for (const id of GLOBAL_ORDER) {
+        if (isBareModifier(bs[id])) return { action: id, eventKey: bareModifierEventKey(bs[id]) };
+      }
+      return null;
+    };
+    // 按下的修饰键里,除了轻点键自身(它的事件里 altKey/ctrlKey 必然为
+    // true)之外,没有别的修饰键 = 纯轻点。
+    const tapClean = (e: KeyboardEvent, eventKey: string) => {
+      const mods: [boolean, string][] = [
+        [e.ctrlKey, "Control"], [e.shiftKey, "Shift"], [e.altKey, "Alt"], [e.metaKey, "Meta"],
+      ];
+      return mods.every(([held, name]) => !held || name === eventKey);
+    };
     const onKey = (e: KeyboardEvent) => {
       const bs = loadShortcuts();
-      if (bs.historyMenu === "Alt" && e.key === "Alt") {
+      const tap = tapBinding(bs);
+      if (tap && e.key === tap.eventKey) {
         // 按下:进入待命。带着其他修饰键按下的不算;长按的重复事件不打断。
-        if (!e.repeat) altTapArmed = !e.ctrlKey && !e.shiftKey && !e.metaKey;
+        if (!e.repeat) tapArmed = tapClean(e, tap.eventKey) ? tap : null;
         e.preventDefault();
         return;
       }
-      // Alt 按住期间来了别的键 → 这是一次组合键,不是轻点
-      altTapArmed = false;
+      // 修饰键按住期间来了别的键 → 这是一次组合键,不是轻点
+      tapArmed = null;
       for (const id of GLOBAL_ORDER) {
         if (!matchesBinding(e, bs[id])) continue;
         if (TERMINAL_ONLY[id] && isEditableOutsideTerminal(e.target as Element | null)) return;
@@ -619,16 +662,17 @@ export default function App() {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key !== "Alt" || !altTapArmed) return;
-      altTapArmed = false;
-      if (e.ctrlKey || e.shiftKey || e.metaKey) return;
+      if (!tapArmed || e.key !== tapArmed.eventKey) return;
+      const { action, eventKey } = tapArmed;
+      tapArmed = null;
+      if (!tapClean(e, eventKey)) return;
       e.preventDefault();
-      run("historyMenu");
+      run(action);
     };
-    // 切走窗口(如 Alt+Tab)后不会收到 Alt 的松开事件:下次回来不应被
+    // 切走窗口(如 Alt+Tab)后不会收到修饰键的松开事件:下次回来不应被
     // 迟到的 keyup 触发。
     const onBlur = () => {
-      altTapArmed = false;
+      tapArmed = null;
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", onKeyUp, true);

@@ -758,13 +758,31 @@ function WorkspaceTerminalPane({
         // IME 组合期：候选导航/确认键不进终端逻辑（含组合期间的
         // Ctrl+F 等——输入法消耗的按键不会是这些组合）。
         if (composing > 0 || e.isComposing || e.keyCode === 229) return false;
-        if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+        // 终端级快捷键（设置 → 快捷键 可改）：搜索 / 中断 / 复制选中 / 粘贴。
+        const sc = loadShortcuts();
+        if (matchesBinding(e, sc.search)) {
           if (!disposed) setSearchOpen(true);
           return false;
         }
-        // 终端级快捷键（设置 → 快捷键 可改）：中断 / 复制选中 / 粘贴。
-        const sc = loadShortcuts();
         if (matchesBinding(e, sc.terminalInterrupt)) {
+          // 终端友好方案:中断键(默认 Ctrl+C)在有选中且未开「拖选自动
+          // 复制」时执行复制并取消选中(系统终端的习惯);其余情况照旧
+          // 发送 ^C。
+          const sel = term.getSelection();
+          if (sel && !copyOnSelectRef.current) {
+            e.preventDefault();
+            term.clearSelection();
+            copyText(sel).then((ok) => {
+              if (ok) {
+                window.dispatchEvent(
+                  new CustomEvent("opennex-toast", {
+                    detail: { text: Tref.current.uCopiedClipboard, ms: 1000 },
+                  }),
+                );
+              }
+            });
+            return false;
+          }
           e.preventDefault();
           if (ws && ws.readyState === WebSocket.OPEN) {
             const bytes = new TextEncoder().encode("\x03");
@@ -777,7 +795,7 @@ function WorkspaceTerminalPane({
         }
         if (matchesBinding(e, sc.terminalCopy)) {
           const sel = term.getSelection();
-          if (!sel) return true; // 无选中：放行为普通 ^C（中断）
+          if (!sel) return true; // 无选中：放行(默认 Ctrl+Shift+C 在 shell 里无副作用)
           e.preventDefault();
           copyText(sel).then((ok) => {
             if (ok) {

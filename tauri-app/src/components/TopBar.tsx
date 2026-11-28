@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { FiChevronDown } from "react-icons/fi";
 import { allThemes, getTheme } from "../theme/themes";
 import { LANGS, t, Lang } from "../i18n";
+import { loadShortcuts } from "../shortcuts/shortcuts";
 import PromptDialog from "./PromptDialog";
 
 export default function TopBar({
@@ -55,9 +56,13 @@ export default function TopBar({
     label: string;
     onClick?: () => void;
     checked?: boolean;
+    /** 右侧显示的快捷键(从实际绑定读取)。 */
+    shortcut?: string;
     /** 配色框（主题菜单）：[强调色, 次要色, 背景色] 三段色条。 */
     swatch?: [string, string, string];
   };
+
+  const bs = loadShortcuts();
 
   // onClick 存在的菜单是直连按钮（无下拉，点击即执行）。
   const menus: { label: string; items?: MenuItem[]; onClick?: () => void }[] = [
@@ -65,7 +70,7 @@ export default function TopBar({
       label: T.menuWorkspace,
       items: [
         { label: T.newWorkspace, onClick: () => onCreateWorkspace() },
-        { label: T.saveLayout, onClick: onSaveLayout },
+        { label: T.saveLayout, shortcut: bs.saveLayout, onClick: onSaveLayout },
         { label: T.loadLayout, onClick: onLoadLayout },
         { label: T.saveLayoutAs.replace(/(?:…|\.{3})$/, ""), onClick: () => setSaveAsOpen(true) },
       ],
@@ -74,7 +79,7 @@ export default function TopBar({
       label: T.menuView,
       items: [
         { label: T.quickSettings, checked: !!panelChecks["quick-settings"], onClick: () => onTogglePanel("quick-settings") },
-        { label: T.navPanel, checked: !!panelChecks.nav, onClick: () => onTogglePanel("nav") },
+        { label: T.navPanel, shortcut: bs.toggleSidebar, checked: !!panelChecks.nav, onClick: () => onTogglePanel("nav") },
         { label: T.workArea, checked: !!panelChecks.term, onClick: () => onTogglePanel("term") },
         { label: T.sysmon, checked: !!panelChecks.sysmon, onClick: () => onTogglePanel("sysmon") },
         { label: T.ai, checked: !!panelChecks.ai, onClick: () => onTogglePanel("ai") },
@@ -175,7 +180,12 @@ export default function TopBar({
                         )}
                         <span className="truncate">{it.label}</span>
                       </span>
-                      {it.checked && <span className="text-[var(--accent)]">✓</span>}
+                      <span className="ml-auto flex shrink-0 items-center gap-3 pl-4">
+                        {it.shortcut && (
+                          <kbd className="font-mono text-[10.5px] text-[var(--text-faint)]">{it.shortcut}</kbd>
+                        )}
+                        {it.checked && <span className="text-[var(--accent)]">✓</span>}
+                      </span>
                     </div>
                   ))}
                 </div>

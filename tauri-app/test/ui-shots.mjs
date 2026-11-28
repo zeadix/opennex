@@ -86,7 +86,7 @@ await shot("new-terminal-menu");
 await page.keyboard.press("Escape"); await wait(200);
 
 await focusTerm();
-await page.keyboard.press("Control+f"); await wait(500);
+await page.keyboard.press("Control+Shift+f"); await wait(500);
 await page.locator("input:visible").first().type("mod");
 await wait(400);
 await shot("search-bar"); await escAll();
@@ -142,8 +142,8 @@ await closeWindows();
 // ── F. 多终端标签 / 锁定 / 窄窗口 / 浅色主题 ──
 await fresh();
 await focusTerm();
-await page.keyboard.press("Control+n"); await wait(900);
-await page.keyboard.press("Control+n"); await wait(900);
+await page.keyboard.press("Control+Shift+n"); await wait(900);
+await page.keyboard.press("Control+Shift+n"); await wait(900);
 await shot("tabs-three");
 await page.setViewportSize({ width: 900, height: 620 }); await wait(900);
 await shot("narrow-900");
@@ -157,7 +157,7 @@ await page.setViewportSize({ width: 1280, height: 800 }); await wait(600);
   await p2.goto(`http://localhost:${HP}/test-tui.html?wsport=${PORT}`, { waitUntil: "load" });
   await p2.waitForTimeout(5500);
   step = "lock-overlay";
-  await p2.keyboard.press("Control+l"); await p2.waitForTimeout(800);
+  await p2.keyboard.press("Control+Shift+l"); await p2.waitForTimeout(800);
   n += 1;
   await p2.screenshot({ path: `${OUT}/${String(n).padStart(2, "0")}-lock-overlay.png` });
   console.log("shot", `${OUT}/${String(n).padStart(2, "0")}-lock-overlay.png`);

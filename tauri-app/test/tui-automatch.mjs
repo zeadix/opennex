@@ -60,13 +60,23 @@ browser.on("disconnected", () => console.log("[event] browser DISCONNECTED"));
 
 if (process.env.LEAK === "1") {
   // ── T10: 每个全局快捷键在终端聚焦时按下,程序是否也收到了按键 ──
+  // 终端友好方案的全部默认组合键(应用必须全部消费,一个都不漏)
   const combos = [
-    ["Ctrl+W", "Control+w"], ["Ctrl+L", "Control+l"], ["Ctrl+E", "Control+e"],
-    ["Ctrl+S", "Control+s"], ["Ctrl+N", "Control+n"], ["Ctrl+Q", "Control+q"],
-    ["Ctrl+Shift+W", "Control+Shift+W"], ["Ctrl+ArrowUp", "Control+ArrowUp"],
-    ["Ctrl+ArrowDown", "Control+ArrowDown"], ["Ctrl+Tab", "Control+Tab"],
-    ["F1", "F1"], ["Ctrl+=", "Control+="], ["Ctrl+-", "Control+-"],
-    ["Ctrl+F", "Control+f"], ["Ctrl+V", "Control+v"],
+    ["Ctrl+Shift+W", "Control+Shift+w"], ["Ctrl+Shift+L", "Control+Shift+l"],
+    ["Ctrl+Shift+S", "Control+Shift+s"], ["Ctrl+Shift+N", "Control+Shift+n"],
+    ["Ctrl+Shift+Q", "Control+Shift+q"], ["Ctrl+Shift+B", "Control+Shift+b"],
+    ["Ctrl+Shift+ArrowUp", "Control+Shift+ArrowUp"],
+    ["Ctrl+Shift+ArrowDown", "Control+Shift+ArrowDown"], ["Ctrl+Tab", "Control+Tab"],
+    ["Ctrl+Shift+Tab", "Control+Shift+Tab"],
+    ["Ctrl+=", "Control+="], ["Ctrl+-", "Control+-"],
+    ["Ctrl+Shift+F", "Control+Shift+f"], ["Ctrl+Shift+V", "Control+Shift+v"],
+    ["Ctrl+Shift+C", "Control+Shift+c"],
+  ];
+  // 对照:旧 egui 键位(Ctrl+W 等)现在必须穿透给终端程序——不再被应用抢走
+  const passthrough = [
+    ["Ctrl+W", "Control+w", "\x17"], ["Ctrl+L", "Control+l", "\x0c"],
+    ["Ctrl+N", "Control+n", "\x0e"], ["Ctrl+E", "Control+e", "\x05"],
+    ["Ctrl+F", "Control+f", "\x06"],
   ];
   console.log("\n── T10 全局快捷键泄漏检查(程序收到的字节) ──");
   for (const [label, key] of combos) {
@@ -76,6 +86,15 @@ if (process.env.LEAK === "1") {
     await page.waitForTimeout(350);
     const got = srv.inputSinceMark("1");
     check(`T10 ${label} 被应用消费后不再泄漏给终端程序`, got === "", got === "" ? "" : `程序收到了 ${JSON.stringify(got)}`);
+    await page.context().close();
+  }
+  for (const [label, key, bytes] of passthrough) {
+    const page = await openApp(browser);
+    srv.mark("1");
+    await page.keyboard.press(key);
+    await page.waitForTimeout(350);
+    const got = srv.inputSinceMark("1");
+    check(`T10 旧键位 ${label} 不再被应用抢走(原样送达程序)`, got === bytes, `程序收到 ${JSON.stringify(got)}`);
     await page.context().close();
   }
   // 对照:无选中时的 Ctrl+C 就是中断,必须原样送达程序
@@ -299,11 +318,11 @@ if (process.env.LEAK === "1") {
   await clearLine(p2);
 
   // ── T11:焦点在别的文本框里,终端专属快捷键不触发;终端聚焦时照常 ──
-  await p2.keyboard.press("Control+n"); // 再开一个终端(单终端保护会掩盖关闭)
+  await p2.keyboard.press("Control+Shift+n"); // 再开一个终端(单终端保护会掩盖关闭)
   await t2(900);
   const termCount = await p2.locator("[data-term-slot]").count();
   check("T11a 已有两个终端", termCount >= 2, `终端数 ${termCount}`);
-  await p2.keyboard.press("Control+f");
+  await p2.keyboard.press("Control+Shift+f");
   await t2(500);
   await p2.locator("input:visible").first().type("abc");
   const uiState = () =>
@@ -313,15 +332,15 @@ if (process.env.LEAK === "1") {
       toasts: [...document.querySelectorAll(".animate-fade-up")].map((e) => e.textContent.trim()).filter(Boolean),
     }));
   const before11 = await uiState();
-  await p2.keyboard.press("Control+l");
+  await p2.keyboard.press("Control+Shift+l");
   await t2(500);
-  await p2.keyboard.press("Control+s");
+  await p2.keyboard.press("Control+Shift+s");
   await t2(500);
-  await p2.keyboard.press("Control+e");
+  await p2.keyboard.press("Control+Shift+w");
   await t2(600);
   const after11 = await uiState();
   check(
-    "T11b 搜索框内打字时 Ctrl+L / Ctrl+S / Ctrl+E 不锁工作空间、不保存布局、不关终端",
+    "T11b 搜索框内打字时 Ctrl+Shift+L / S / W 不锁工作空间、不保存布局、不关终端",
     after11.terms === before11.terms && after11.lock === before11.lock &&
       !after11.toasts.some((x) => /布局|layout/i.test(x)),
     JSON.stringify(after11),
@@ -329,9 +348,9 @@ if (process.env.LEAK === "1") {
   // 回到终端本体,同样的快捷键仍然生效(回归保护)
   await p2.locator('[data-term-slot] >> visible=true').first().click({ position: { x: 300, y: 420 } });
   await t2(200);
-  await p2.keyboard.press("Control+l");
+  await p2.keyboard.press("Control+Shift+l");
   await t2(600);
-  check("T11c 终端聚焦时 Ctrl+L 仍然锁定工作空间", (await uiState()).lock);
+  check("T11c 终端聚焦时 Ctrl+Shift+L 仍然锁定工作空间", (await uiState()).lock);
   await p2.context().close();
 
   // ══════════ 第三轮:键盘焦点跟随可见终端 ══════════
@@ -351,8 +370,8 @@ if (process.env.LEAK === "1") {
   };
   check("T15a 启动后不用点击,直接打字就进入终端", (await typedInto()) === "1");
   await p4.keyboard.press("Enter"); await t4(300);
-  await p4.keyboard.press("Control+n"); await t4(900);
-  check("T15b Ctrl+N 新建终端后,直接打字进入新终端", (await typedInto()) === "2");
+  await p4.keyboard.press("Control+Shift+n"); await t4(900);
+  check("T15b Ctrl+Shift+N 新建终端后,直接打字进入新终端", (await typedInto()) === "2");
   await p4.keyboard.press("Enter"); await t4(300);
   await p4.keyboard.press("Control+Tab"); await t4(900);
   check("T15c Ctrl+Tab 切换终端后,直接打字进入切到的终端", (await typedInto()) === "1");
