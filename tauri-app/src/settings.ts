@@ -40,7 +40,7 @@ export const defaultSettings: Settings = {
   fontSize: 13,
   autoMatch: true,
   suggestSource: "auto",
-  followCursor: false,
+  followCursor: true,
   historyCap: 500,
   uiFont: "",
   uiFontSize: 13,

@@ -764,6 +764,67 @@ function WorkspaceTerminalPane({
       };
       // Overlay + search key handling (single dispatcher; suggestRef
       // mirrors the latest overlay state for this one-time handler).
+      // ── 终端级动作(设置 → 快捷键 可改):中断 / 复制选中 / 粘贴 ──
+      // 提取成函数:keydown 与命令面板事件(opennex-terminal-*)共用。
+      const sendInterrupt = () => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          const bytes = new TextEncoder().encode("\x03");
+          ws.send(bytes);
+          if (broadcastGroup.has(sessionId) || broadcastEnabled.value) {
+            broadcastInput(sessionId, bytes);
+          }
+        }
+      };
+      const copySelection = (sel: string) => {
+        copyText(sel).then((ok) => {
+          if (ok) {
+            window.dispatchEvent(
+              new CustomEvent("opennex-toast", {
+                detail: { text: Tref.current.uCopiedClipboard, ms: 1000 },
+              }),
+            );
+          }
+        });
+      };
+      const doInterrupt = () => {
+        // 终端友好方案:中断键(默认 Ctrl+C)在有选中且未开「拖选自动
+        // 复制」时执行复制并取消选中(系统终端的习惯);其余情况照旧
+        // 发送 ^C。
+        const sel = term.getSelection();
+        if (sel && !copyOnSelectRef.current) {
+          term.clearSelection();
+          copySelection(sel);
+          return;
+        }
+        sendInterrupt();
+      };
+      const doCopySel = () => {
+        const sel = term.getSelection();
+        if (!sel) return; // 无选中:放行(默认 Ctrl+Shift+C 在 shell 里无副作用)
+        copySelection(sel);
+      };
+      const doPaste = () => {
+        void pasteClipboard();
+      };
+      // 命令面板/外部调用(路由到聚焦终端)。
+      const onInterruptEvt = () => {
+        if (focusedSlot.value === sessionId && !disposed) doInterrupt();
+      };
+      const onCopyEvt = () => {
+        if (focusedSlot.value === sessionId && !disposed) doCopySel();
+      };
+      const onPasteEvt = () => {
+        if (focusedSlot.value === sessionId && !disposed) doPaste();
+      };
+      window.addEventListener("opennex-terminal-interrupt", onInterruptEvt);
+      window.addEventListener("opennex-terminal-copy", onCopyEvt);
+      window.addEventListener("opennex-terminal-paste", onPasteEvt);
+      (window as any).__opennexTermActionCleanup = () => {
+        window.removeEventListener("opennex-terminal-interrupt", onInterruptEvt);
+        window.removeEventListener("opennex-terminal-copy", onCopyEvt);
+        window.removeEventListener("opennex-terminal-paste", onPasteEvt);
+      };
+
       term.attachCustomKeyEventHandler((e) => {
         if (e.type !== "keydown") return true;
         // IME 组合期：候选导航/确认键不进终端逻辑（含组合期间的
@@ -776,52 +837,17 @@ function WorkspaceTerminalPane({
           return false;
         }
         if (matchesBinding(e, sc.terminalInterrupt)) {
-          // 终端友好方案:中断键(默认 Ctrl+C)在有选中且未开「拖选自动
-          // 复制」时执行复制并取消选中(系统终端的习惯);其余情况照旧
-          // 发送 ^C。
-          const sel = term.getSelection();
-          if (sel && !copyOnSelectRef.current) {
-            e.preventDefault();
-            term.clearSelection();
-            copyText(sel).then((ok) => {
-              if (ok) {
-                window.dispatchEvent(
-                  new CustomEvent("opennex-toast", {
-                    detail: { text: Tref.current.uCopiedClipboard, ms: 1000 },
-                  }),
-                );
-              }
-            });
-            return false;
-          }
           e.preventDefault();
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            const bytes = new TextEncoder().encode("\x03");
-            ws.send(bytes);
-            if (broadcastGroup.has(sessionId) || broadcastEnabled.value) {
-              broadcastInput(sessionId, bytes);
-            }
-          }
+          doInterrupt();
           return false;
         }
         if (matchesBinding(e, sc.terminalCopy)) {
-          const sel = term.getSelection();
-          if (!sel) return true; // 无选中：放行(默认 Ctrl+Shift+C 在 shell 里无副作用)
-          e.preventDefault();
-          copyText(sel).then((ok) => {
-            if (ok) {
-              window.dispatchEvent(
-                new CustomEvent("opennex-toast", {
-                  detail: { text: Tref.current.uCopiedClipboard, ms: 1000 },
-                }),
-              );
-            }
-          });
+          doCopySel();
           return false;
         }
         if (matchesBinding(e, sc.terminalPaste)) {
           e.preventDefault();
-          void pasteClipboard();
+          doPaste();
           return false;
         }
         // Alt + 方向键:xterm.js 在非 macOS 平台会把它改写成 Ctrl+方向键
@@ -1108,7 +1134,8 @@ function WorkspaceTerminalPane({
       (hostRef.current as any)?._closeSuggestCleanup?.();
       (hostRef.current as any)?._searchEvtCleanup?.();
       (hostRef.current as any)?._focusEvtCleanup?.();
-      (hostRef.current as any)?._focusEvtCleanup?.();
+      (hostRef.current as any)?._termActionCleanup?.();
+      (window as any).__opennexTermActionCleanup?.();
       window.clearTimeout(histRefreshTimer);
       focusCleanup?.();
       unregisterSocket(sessionId);
@@ -1156,9 +1183,12 @@ function WorkspaceTerminalPane({
           top = Math.max(2, Math.min(top, Math.max(2, paneH - estH - 2)));
         } else {
           const pos = suggestManual ?? suggestPos;
+          const lineTop = 4 + row * ch;
           if (pos) {
             left = Math.max(2, Math.min(pos.x, paneW - width - 2));
             top = Math.max(2, Math.min(pos.y, Math.max(2, paneH - estH - 2)));
+            // 贴底时自动翻到光标上方(放得下才翻)。
+            if (top + estH > paneH - 2 && lineTop - estH - 2 >= 2) top = Math.max(2, lineTop - estH - 2);
           } else {
             left = paneW - width - 6;
             top = Math.max(2, paneH - estH - 8);
@@ -1207,18 +1237,13 @@ function WorkspaceTerminalPane({
                   );
                   setSuggest(null);
                 }}
-                className={`flex cursor-pointer items-center gap-2 px-3 py-1 font-mono text-[12px] ${
-                  i === suggest.sel
-                    ? "bg-[var(--accent-dim)] text-[var(--text)]"
-                    : "text-[var(--text-dim)]"
-                }`}
+                className={`pop-item cursor-pointer ${i === suggest.sel ? "sel" : ""} font-mono`}
               >
-                <span className="w-4 shrink-0 text-right text-[10px] text-[var(--text-faint)]">{i + 1}</span>
                 <span className="min-w-0 flex-1 truncate">{cmd}</span>
               </div>
             ))}
           </div>
-          <div className="flex items-center justify-between border-t border-[var(--border)] px-3 py-1 text-[10px] text-[var(--text-faint)]">
+          <div className="pop-foot">
             <span>
               {suggest.navigated ? T.uSuggestNavigated : T.uSuggestPristine}
             </span>

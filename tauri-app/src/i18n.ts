@@ -116,6 +116,9 @@ const zh = {
   stableTag: "稳定版",
   searchPh: "搜索…",
   noResults: "无结果",
+  cpPlaceholder: "搜索命令…",
+  cpEmpty: "无匹配命令",
+  cpHint: "↑↓ 选择 · 回车执行 · Esc 关闭",
 };
 
 // Complete translations of the base dictionary, in the same key order.
@@ -214,6 +217,9 @@ const zhTW: typeof zh = {
   stableTag: "穩定版",
   searchPh: "搜尋…",
   noResults: "無結果",
+  cpPlaceholder: "搜尋命令…",
+  cpEmpty: "無相符命令",
+  cpHint: "↑↓ 選擇 · Enter 執行 · Esc 關閉",
 };
 
 const en: typeof zh = {
@@ -311,6 +317,9 @@ const en: typeof zh = {
   stableTag: "Stable",
   searchPh: "Search…",
   noResults: "No results",
+  cpPlaceholder: "Search commands…",
+  cpEmpty: "No matching commands",
+  cpHint: "↑↓ navigate · Enter run · Esc close",
 };
 
 const de: typeof zh = {
@@ -408,6 +417,9 @@ const de: typeof zh = {
   stableTag: "Stabile Version",
   searchPh: "Suchen…",
   noResults: "Keine Treffer",
+  cpPlaceholder: "Befehle suchen…",
+  cpEmpty: "Keine passenden Befehle",
+  cpHint: "↑↓ wählen · Enter ausführen · Esc schließen",
 };
 
 const fr: typeof zh = {
@@ -505,6 +517,9 @@ const fr: typeof zh = {
   stableTag: "Version stable",
   searchPh: "Rechercher…",
   noResults: "Aucun résultat",
+  cpPlaceholder: "Rechercher des commandes…",
+  cpEmpty: "Aucune commande correspondante",
+  cpHint: "↑↓ naviguer · Entrée exécuter · Échap fermer",
 };
 
 const ja: typeof zh = {
@@ -602,6 +617,9 @@ const ja: typeof zh = {
   stableTag: "安定版",
   searchPh: "検索…",
   noResults: "該当なし",
+  cpPlaceholder: "コマンドを検索…",
+  cpEmpty: "一致するコマンドなし",
+  cpHint: "↑↓ 選択 · Enter 実行 · Esc 閉じる",
 };
 
 const it: typeof zh = {
@@ -699,6 +717,9 @@ const it: typeof zh = {
   stableTag: "Stabile",
   searchPh: "Cerca…",
   noResults: "Nessun risultato",
+  cpPlaceholder: "Cerca comandi…",
+  cpEmpty: "Nessun comando corrispondente",
+  cpHint: "↑↓ seleziona · Invio esegui · Esc chiudi",
 };
 
 const ko: typeof zh = {
@@ -796,6 +817,9 @@ const ko: typeof zh = {
   stableTag: "안정 버전",
   searchPh: "검색…",
   noResults: "결과 없음",
+  cpPlaceholder: "명령 검색…",
+  cpEmpty: "일치하는 명령 없음",
+  cpHint: "↑↓ 선택 · Enter 실행 · Esc 닫기",
 };
 
 const hi: typeof zh = {
@@ -893,6 +917,9 @@ const hi: typeof zh = {
   stableTag: "स्थिर संस्करण",
   searchPh: "खोजें…",
   noResults: "कोई परिणाम नहीं",
+  cpPlaceholder: "कमांड खोजें…",
+  cpEmpty: "कोई कमांड मेल नहीं खाती",
+  cpHint: "↑↓ चुनें · Enter चलाएँ · Esc बंद करें",
 };
 
 const PARTIALS: Partial<Record<Lang, typeof zh>> = {

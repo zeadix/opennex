@@ -31,7 +31,8 @@ export type ShortcutAction =
   | "zoomOut"
   | "saveLayout"
   | "historyMenu"
-  | "openSettings";
+  | "openSettings"
+  | "commandPalette";
 
 type Labels = Record<Lang, string>;
 
@@ -73,7 +74,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       zh: "界面", "zh-TW": "介面", en: "Interface", de: "Oberfläche", fr: "Interface",
       ja: "インターフェース", it: "Interfaccia", ko: "인터페이스", hi: "इंटरफ़ेस",
     },
-    actions: ["toggleSidebar", "nextPanel", "zoomIn", "zoomOut", "openSettings"],
+    actions: ["toggleSidebar", "nextPanel", "zoomIn", "zoomOut", "openSettings", "commandPalette"],
   },
 ];
 
@@ -133,6 +134,9 @@ export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: Labels }[] = [
   { id: "openSettings", label: {
     zh: "打开设置", "zh-TW": "開啟設定", en: "Open settings", de: "Einstellungen öffnen", fr: "Ouvrir les paramètres",
     ja: "設定を開く", it: "Apri impostazioni", ko: "설정 열기", hi: "सेटिंग खोलें" } },
+  { id: "commandPalette", label: {
+    zh: "命令面板", "zh-TW": "命令面板", en: "Command palette", de: "Befehlspalette", fr: "Palette de commandes",
+    ja: "コマンドパレット", it: "Palette comandi", ko: "명령 팔레트", hi: "कमांड पैलेट" } },
 ];
 
 export function shortcutLabel(id: ShortcutAction, lang: Lang): string {
@@ -160,6 +164,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
   zoomOut: "Ctrl+-",
   historyMenu: "Alt",
   openSettings: "Ctrl+,",
+  commandPalette: "Ctrl+Shift+P",
 };
 
 /** 经典方案 = 旧版(egui)默认键位,设置里可一键切回。 */
@@ -182,6 +187,7 @@ export const CLASSIC_SHORTCUTS: Record<ShortcutAction, string> = {
   zoomOut: "Ctrl+-",
   historyMenu: "Alt",
   openSettings: "",
+  commandPalette: "",
 };
 
 export type ShortcutScheme = "terminal" | "classic" | "custom";

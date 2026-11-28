@@ -19,9 +19,9 @@ import type { ToolPanelId } from "./dock/DockRoot";
 import { panelTitles } from "./dock/titles";
 import { I18nProvider } from "./i18n-context";
 import { useTheme } from "./theme/useTheme";
-import { applyBackgroundImage, getTheme } from "./theme/themes";
+import { allThemes, applyBackgroundImage, getTheme } from "./theme/themes";
 import { useSettings } from "./settings";
-import { loadLang, saveLang, t, Lang } from "./i18n";
+import { loadLang, saveLang, t, LANGS, Lang } from "./i18n";
 import { loadShortcuts, matchesBinding, isBareModifier, bareModifierEventKey, consumeMigrationNotice, type ShortcutAction } from "./shortcuts/shortcuts";
 import { activityStore, broadcastGroup, focusedSlot, isEditableOutsideTerminal } from "./terminal/registry";
 import type { ShellInfo } from "./shells";
@@ -47,6 +47,8 @@ import {
   WsTemplate,
 } from "./workspaces";
 import TopBar from "./components/TopBar";
+import CommandPalette, { loadRecentCommands, recordRecentCommand, type CommandItem } from "./components/CommandPalette";
+import { SHORTCUT_ACTIONS, shortcutLabel } from "./shortcuts/shortcuts";
 import HistoryOverlay from "./terminal/HistoryOverlay";
 
 function filterDefined<T extends object>(v: Partial<T> | null): Partial<T> {
@@ -71,6 +73,7 @@ const GLOBAL_ORDER: ShortcutAction[] = [
   "zoomIn",
   "zoomOut",
   "openSettings",
+  "commandPalette",
 ];
 
 async function closeSessions(slots: number[]) {
@@ -95,6 +98,7 @@ export default function App() {
   const [shells, setShells] = useState<ShellInfo[]>([]);
   const [activities, setActivities] = useState<Record<string, number>>({});
   const [historyOverlay, setHistoryOverlay] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [windows, setWindows] = useState<FloatWin[]>([]);
   const winZ = useRef(1);
   const updates = useUpdates();
@@ -565,11 +569,73 @@ export default function App() {
   uiFontSizeRef.current = settings.uiFontSize;
   const updateSettingsRef = useRef(updateSettings);
   updateSettingsRef.current = updateSettings;
+  /** 全局动作执行器:快捷键与命令面板共用。 */
+  const runActionRef = useRef((id: ShortcutAction) => {});
+  runActionRef.current = (id: ShortcutAction): void => {
+    switch (id) {
+      case "historyMenu":
+        // Exclusive pair: the palette closes the auto-match list.
+        window.dispatchEvent(new CustomEvent("opennex-close-suggest"));
+        setHistoryOverlay((v) => !v);
+        break;
+      case "newTerminal":
+        addTerminalRef.current();
+        break;
+      case "closeTerminal":
+        closeTabRef.current();
+        break;
+      case "search":
+        window.dispatchEvent(new CustomEvent("opennex-search"));
+        break;
+
+        case "lockWorkspace":
+        toggleLockRef.current();
+        break;
+      case "workspaceNext":
+        cycleWsRef.current(1);
+        break;
+      case "workspacePrev":
+        cycleWsRef.current(-1);
+        break;
+      case "nextTerminal":
+        nextTerminalRef.current();
+        break;
+      case "prevTerminal":
+        prevTerminalRef.current();
+        break;
+      case "nextPanel":
+        nextPanelRef.current();
+        break;
+      case "saveLayout":
+        saveLayoutRef.current();
+        break;
+      case "toggleSidebar":
+        togglePanelRef.current("nav");
+        break;
+      case "openSettings":
+        openPageRef.current("settings");
+        break;
+      case "commandPalette":
+        setCommandPaletteOpen((v) => !v);
+        break;
+      case "zoomIn":
+      case "zoomOut": {
+        const step = id === "zoomIn" ? 1 : -1;
+        const next = Math.min(18, Math.max(11, uiFontSizeRef.current + step));
+        if (next !== uiFontSizeRef.current) updateSettingsRef.current({ uiFontSize: next });
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  // ---- 全局快捷键 ----------------------------------------------------------
+  // 焦点在别的文本框(AI 输入、搜索框、设置表单)里时不生效的动作:它们会
+  // 关终端 / 锁工作空间 / 保存布局 / 打开终端搜索,在用户打字时触发等于在
+  // 其背后操作终端——实测在搜索框里按 Ctrl+L 会把工作空间锁上。焦点不在
+  // 文本框里时(终端本体、按钮、刚新建完终端的 body)照常生效。
   useEffect(() => {
-    // 焦点在别的文本框(AI 输入、搜索框、设置表单)里时不生效的动作:它们会
-    // 关终端 / 锁工作空间 / 保存布局 / 打开终端搜索,在用户打字时触发等于在
-    // 其背后操作终端——实测在搜索框里按 Ctrl+L 会把工作空间锁上。焦点不在
-    // 文本框里时(终端本体、按钮、刚新建完终端的 body)照常生效。
     const TERMINAL_ONLY: Partial<Record<ShortcutAction, true>> = {
       closeTerminal: true,
       lockWorkspace: true,
@@ -577,58 +643,7 @@ export default function App() {
       search: true,
     };
     const run = (id: ShortcutAction): void => {
-      switch (id) {
-        case "historyMenu":
-          // Exclusive pair: the palette closes the auto-match list.
-          window.dispatchEvent(new CustomEvent("opennex-close-suggest"));
-          setHistoryOverlay((v) => !v);
-          break;
-        case "newTerminal":
-          addTerminalRef.current();
-          break;
-        case "closeTerminal":
-          closeTabRef.current();
-          break;
-        case "search":
-          window.dispatchEvent(new CustomEvent("opennex-search"));
-          break;
-        case "lockWorkspace":
-          toggleLockRef.current();
-          break;
-        case "workspaceNext":
-          cycleWsRef.current(1);
-          break;
-        case "workspacePrev":
-          cycleWsRef.current(-1);
-          break;
-        case "nextTerminal":
-          nextTerminalRef.current();
-          break;
-        case "prevTerminal":
-          prevTerminalRef.current();
-          break;
-        case "nextPanel":
-          nextPanelRef.current();
-          break;
-        case "saveLayout":
-          saveLayoutRef.current();
-          break;
-        case "toggleSidebar":
-          togglePanelRef.current("nav");
-          break;
-        case "openSettings":
-          openPageRef.current("settings");
-          break;
-        case "zoomIn":
-        case "zoomOut": {
-          const step = id === "zoomIn" ? 1 : -1;
-          const next = Math.min(18, Math.max(11, uiFontSizeRef.current + step));
-          if (next !== uiFontSizeRef.current) updateSettingsRef.current({ uiFontSize: next });
-          break;
-        }
-        default:
-          break;
-      }
+      runActionRef.current(id);
     };
 
     // 「轻点」绑定——裸修饰键(默认是 Alt)的含义是「单独按一下」:按下
@@ -848,6 +863,52 @@ export default function App() {
     openPage("terminal");
   };
 
+  // ---- 命令面板动作清单(每次渲染重建,保证闭包最新)----------------------
+  const TL = t(lang);
+  const commandItems: CommandItem[] = (() => {
+    const bs = loadShortcuts();
+    const items: CommandItem[] = [];
+    // 快捷键动作(与设置页同一份清单;终端专属三键经事件路由到聚焦终端)
+    for (const a of SHORTCUT_ACTIONS) {
+      items.push({
+        id: `action:${a.id}`,
+        title: shortcutLabel(a.id, lang),
+        shortcut: bs[a.id] || undefined,
+        run: () => {
+          if (a.id === "terminalInterrupt") window.dispatchEvent(new CustomEvent("opennex-terminal-interrupt"));
+          else if (a.id === "terminalCopy") window.dispatchEvent(new CustomEvent("opennex-terminal-copy"));
+          else if (a.id === "terminalPaste") window.dispatchEvent(new CustomEvent("opennex-terminal-paste"));
+          else runActionRef.current(a.id);
+        },
+      });
+    }
+    // 工具面板 + 侧栏 + 工作区动作
+    for (const pnl of MAIN_PANELS) {
+      items.push({ id: `panel:${pnl}`, title: titles[pnl] ?? pnl, run: () => togglePanelRef.current(pnl) });
+    }
+    items.push({ id: "panel:nav", title: titles.nav, shortcut: bs.toggleSidebar || undefined, run: () => togglePanelRef.current("nav") });
+    items.push({ id: "ws:new", title: TL.newWorkspace, run: () => createWorkspace() });
+    items.push({ id: "ws:save", title: TL.saveLayout, shortcut: bs.saveLayout || undefined, run: () => saveLayoutRef.current() });
+    items.push({ id: "ws:load", title: TL.loadLayout, run: () => loadLayout() });
+    // 主题 / 语言 / 页面
+    for (const th of allThemes()) {
+      items.push({ id: `theme:${th.id}`, title: th.name, hint: TL.theme, run: () => setThemeId(th.id) });
+    }
+    for (const l of LANGS) {
+      items.push({ id: `lang:${l.id}`, title: l.label, hint: TL.language, run: () => setLang(l.id) });
+    }
+    for (const p of ["settings", "tutorial", "about", "update", "remote", "remote-wan"] as const) {
+      items.push({ id: `page:${p}`, title: titles[p] ?? p, run: () => openPageRef.current(p) });
+    }
+    // 最近使用优先
+    const recent = loadRecentCommands();
+    return items.sort((x, y) => {
+      const ix = recent.indexOf(x.id);
+      const iy = recent.indexOf(y.id);
+      return (ix === -1 ? 999 : ix) - (iy === -1 ? 999 : iy);
+    });
+  })();
+
   return (
     <I18nProvider lang={lang}>
     <div className="flex h-full flex-col">
@@ -930,6 +991,16 @@ export default function App() {
     />
       </div>
       {historyOverlay && <HistoryOverlay sessionId={focusedSlot.value ?? 0} onClose={() => setHistoryOverlay(false)} />}
+      {commandPaletteOpen && (
+        <CommandPalette
+          items={commandItems}
+          onClose={() => setCommandPaletteOpen(false)}
+          onRun={(item) => {
+            recordRecentCommand(item.id);
+            item.run();
+          }}
+        />
+      )}
       {toast && (
         <div className="animate-fade-up pointer-events-none fixed left-1/2 top-10 z-[9500] -translate-x-1/2 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-4 py-2 text-[12px] text-[var(--text)] shadow-2xl">
           {toast}
