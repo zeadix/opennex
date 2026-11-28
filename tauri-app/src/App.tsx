@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Actions, DockLocation, Model } from "flexlayout-react";
-import DockRoot, { Page, PAGE_TAB_ID } from "./dock/DockRoot";
+import DockRoot, { Page } from "./dock/DockRoot";
 import {
-  closePanel,
-  NAV_TAB_ID,
   ensureSelection,
   termModelFrom,
   newTermJson,
@@ -13,14 +11,12 @@ import {
   collectModelTermSlots,
   withCwd,
   cwdMapFromJson,
-  mainTabsetId,
-  panelOpen,
-  rootRowId,
   termTabsetId,
   canCloseTerminal,
 } from "./dock/model";
-import { loadMainModel, persistMainModel } from "./dock/mainLayout";
-import { panelTitles, translatePanelTitles } from "./dock/titles";
+import { loadShellState, persistShellState, migrateLegacyLayout, type ShellUiState } from "./dock/shellState";
+import type { ToolPanelId } from "./dock/DockRoot";
+import { panelTitles } from "./dock/titles";
 import { I18nProvider } from "./i18n-context";
 import { useTheme } from "./theme/useTheme";
 import { applyBackgroundImage, getTheme } from "./theme/themes";
@@ -52,6 +48,11 @@ import {
 } from "./workspaces";
 import TopBar from "./components/TopBar";
 import HistoryOverlay from "./terminal/HistoryOverlay";
+
+function filterDefined<T extends object>(v: Partial<T> | null): Partial<T> {
+  if (!v) return {};
+  return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined && x !== null)) as Partial<T>;
+}
 
 /** 全局快捷键的匹配顺序(保持与原 if/else 链一致)。 */
 const GLOBAL_ORDER: ShortcutAction[] = [
@@ -188,19 +189,33 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The outer dock survives every workspace operation.
-  const [mainModel] = useState<Model>(loadMainModel);
+  // 外壳状态(侧栏/工具面板)在所有工作空间切换中保持不变。
+  const [shellUi, setShellUi] = useState<ShellUiState>(() => {
+    const base = loadShellState();
+    // 一次性:从旧主 dock 布局迁移「导航栏开关 + 开着的工具面板」。
+    const legacy = migrateLegacyLayout();
+    return { ...base, ...filterDefined(legacy) };
+  });
   useEffect(() => {
-    const save = () => persistMainModel(mainModel);
-    save();
-    mainModel.addChangeListener(save);
-    return () => mainModel.removeChangeListener(save);
-  }, [mainModel]);
+    persistShellState(shellUi);
+  }, [shellUi]);
+  const navOpen = shellUi.navOpen;
+  const navWidth = shellUi.navWidth;
+  const toolPanel = shellUi.toolPanel as ToolPanelId | null;
+  const setNavOpen = (v: boolean) => setShellUi((s) => ({ ...s, navOpen: v }));
+  const setNavWidth = (w: number) => setShellUi((s) => ({ ...s, navWidth: w }));
+  const setToolPanel = (p: ToolPanelId | null) => setShellUi((s) => ({ ...s, toolPanel: p }));
+  // 窄窗口自动折叠侧栏(<1000px;只折叠,不自动展开)。
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth < 1000) setShellUi((s) => (s.navOpen ? { ...s, navOpen: false } : s));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [termModel, setTermModel] = useState<Model>(() =>
     termModelFrom(withCwd(workspaces[0]?.termJson, workspaces[0]?.cwdMap), nextSlot),
   );
-
-  useEffect(() => { translatePanelTitles(mainModel, lang); }, [mainModel, lang]);
 
   // ---- terminal path memory ----------------------------------------------
   const termModelRef = useRef(termModel);
@@ -253,7 +268,6 @@ export default function App() {
   // localStorage (setState would not flush in time).
   const commitRef = useRef<() => void>(() => {});
   commitRef.current = () => {
-    persistMainModel(mainModel);
     try {
       const list: Workspace[] = JSON.parse(localStorage.getItem("opennex-workspaces") ?? "[]");
       const i = list.findIndex((w) => w.id === activeWsId);
@@ -421,50 +435,29 @@ export default function App() {
   // The main dock and the terminal dock are separate Models, so these
   // panels can never be dragged into the terminal area (and terminals
   // never leave it).
-  const MAIN_PANELS: Record<string, { tabId: string; name: string; location: DockLocation }> = {
-    "quick-settings": { tabId: PAGE_TAB_ID["quick-settings"], name: t(lang).quickSettings, location: DockLocation.RIGHT },
-    nav: { tabId: NAV_TAB_ID, name: titles.nav, location: DockLocation.LEFT },
-    term: { tabId: PAGE_TAB_ID.terminal, name: titles.term, location: DockLocation.RIGHT },
-    sysmon: { tabId: PAGE_TAB_ID.sysmon, name: titles.sysmon, location: DockLocation.RIGHT },
-    ai: { tabId: PAGE_TAB_ID.ai, name: titles.ai, location: DockLocation.RIGHT },
-    history: { tabId: PAGE_TAB_ID.history, name: titles.history, location: DockLocation.RIGHT },
-    favorites: { tabId: PAGE_TAB_ID.favorites, name: titles.favorites, location: DockLocation.RIGHT },
-    ssh: { tabId: PAGE_TAB_ID.ssh, name: titles.ssh, location: DockLocation.RIGHT },
-  };
+  const MAIN_PANELS: readonly ToolPanelId[] = ["quick-settings", "sysmon", "ai", "history", "favorites", "ssh"];
   const panelChecks: Record<string, boolean> = {
-    "quick-settings": panelOpen(mainModel, PAGE_TAB_ID["quick-settings"]),
-    nav: panelOpen(mainModel, NAV_TAB_ID),
-    term: panelOpen(mainModel, PAGE_TAB_ID.terminal),
-    sysmon: panelOpen(mainModel, PAGE_TAB_ID.sysmon),
-    ai: panelOpen(mainModel, PAGE_TAB_ID.ai),
-    history: panelOpen(mainModel, PAGE_TAB_ID.history),
-    favorites: panelOpen(mainModel, PAGE_TAB_ID.favorites),
-    ssh: panelOpen(mainModel, PAGE_TAB_ID.ssh),
+    "quick-settings": toolPanel === "quick-settings",
+    nav: navOpen,
+    term: !toolPanel,
+    sysmon: toolPanel === "sysmon",
+    ai: toolPanel === "ai",
+    history: toolPanel === "history",
+    favorites: toolPanel === "favorites",
+    ssh: toolPanel === "ssh",
   };
   const togglePanel = (panel: string) => {
-    const def = MAIN_PANELS[panel];
-    if (!def) return;
-    if (panelOpen(mainModel, def.tabId)) {
-      closePanel(mainModel, def.tabId);
+    if (panel === "nav") {
+      setNavOpen(!navOpen);
       return;
     }
-    const target = panel === "nav" ? rootRowId(mainModel) : mainTabsetId(mainModel);
-    mainModel.doAction(
-      Actions.addNode(
-        {
-          type: "tab",
-          id: def.tabId,
-          name: def.name,
-          component: panel === "term" ? "term" : panel,
-          enableClose: true,
-          enableRenderOnDemand: false,
-        },
-        target,
-        def.location,
-        -1,
-      ),
-    );
-    setPage(panel === "term" ? "terminal" : page);
+    if (panel === "term") {
+      // 「工作区」开关 = 收起右侧面板,把空间还给终端区。
+      setToolPanel(null);
+      return;
+    }
+    if (!(MAIN_PANELS as readonly string[]).includes(panel)) return;
+    setToolPanel(toolPanel === panel ? null : (panel as ToolPanelId));
   };
 
   // ---- global shortcuts (recordable in Settings; dispatched here) -------
@@ -512,18 +505,40 @@ export default function App() {
       /* ignore */
     }
   };
-  /** Cycle the selected tab of the MAIN dock (nav / workspace area / view panels). */
+  /** 切换焦点:侧栏 → 终端 → 工具面板(循环)。 */
   const nextPanelRef = useRef(() => {});
   nextPanelRef.current = () => {
-    try {
-      const set: any = mainModel.getNodeById(mainTabsetId(mainModel));
-      const kids: any[] = set?.getChildren?.() ?? [];
-      if (kids.length < 1) return;
-      const cur = set.getSelectedNode?.() ?? kids[set.getSelected?.() ?? 0];
-      const idx = kids.findIndex((k) => k.getId?.() === cur?.getId?.());
-      mainModel.doAction(Actions.selectTab(kids[(idx + 1) % kids.length].getId()));
-    } catch {
-      /* ignore */
+    const active = document.activeElement as HTMLElement | null;
+    const regions: (() => boolean)[] = [
+      // 侧栏:聚焦第一个可聚焦控件
+      () => {
+        const el = document.querySelector<HTMLElement>("[data-nav-sidebar]");
+        if (!el) return false;
+        (el.querySelector<HTMLElement>("button, input, [tabindex]") ?? el).focus();
+        return true;
+      },
+      // 终端区:让当前聚焦终端重新接收键盘
+      () => {
+        window.dispatchEvent(new CustomEvent("opennex-focus-terminal"));
+        return true;
+      },
+      // 工具面板(开着才有)
+      () => {
+        const el = document.querySelector<HTMLElement>("[data-toolpanel]");
+        if (!el) return false;
+        (el.querySelector<HTMLElement>("input, textarea, select, button, [tabindex]") ?? el).focus();
+        return true;
+      },
+    ];
+    const inSidebar = !!active?.closest("[data-nav-sidebar]");
+    const inTool = !!active?.closest("[data-toolpanel]");
+    // 当前所在区域的下一步:侧栏→终端,终端→工具,工具→侧栏;默认从侧栏开始
+    const order: string[] = ["sidebar", "term", "tool"];
+    const cur = inSidebar ? "sidebar" : inTool ? "tool" : "term";
+    const start = order.indexOf(cur);
+    for (let i = 1; i <= order.length; i++) {
+      const next = order[(start + i) % order.length];
+      if (regions[order.indexOf(next)]()) return;
     }
   };
   /** 反向循环终端标签(Ctrl+Shift+Tab)。 */
@@ -859,10 +874,8 @@ export default function App() {
           终端的视觉缩放由 fontSize × uiScale 等效实现。 */}
       <div className="min-h-0 flex-1">
       <DockRoot
-      mainModel={mainModel}
       termModel={termModel}
       onModelChange={() => {
-        ensureSelection(mainModel);
         ensureSelection(termModel);
       }}
       themeId={themeId}
@@ -908,6 +921,12 @@ export default function App() {
       settings={settings}
       onSettings={updateSettings}
       activities={activities}
+      navOpen={navOpen}
+      navWidth={navWidth}
+      onNavWidth={setNavWidth}
+      onToggleNav={() => setNavOpen(!navOpen)}
+      toolPanel={toolPanel}
+      onCloseToolPanel={() => setToolPanel(null)}
     />
       </div>
       {historyOverlay && <HistoryOverlay sessionId={focusedSlot.value ?? 0} onClose={() => setHistoryOverlay(false)} />}

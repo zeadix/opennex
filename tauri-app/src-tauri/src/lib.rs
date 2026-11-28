@@ -30,7 +30,7 @@ static SYS: StdOnceLock<Mutex<sysinfo::System>> = StdOnceLock::new();
 /// 滚动缓冲尾部——程序跑久了,开头的备用屏幕切换序列早被挤出去,靠前端
 /// 自己嗅探输出序列必然丢状态。前端每次挂载都从这里取当前值,变化时由
 /// 后端推送(WebSocket 文本控制帧 `{"type":"ptyState",...}`)。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize)]
 pub struct PtyState {
     /// 备用屏幕(全屏 TUI:opencode / vim / htop…)是否激活
     pub alt_screen: bool,
@@ -38,6 +38,10 @@ pub struct PtyState {
     /// 有任何子进程占着前台(无论是否切屏:python REPL、claude 等)即为
     /// false。无法判定前台进程组的平台(Windows)恒为 true。
     pub shell_foreground: bool,
+    /// 稳定前台程序名(标签自动命名用)。空串 = shell 在前台 / 程序尚
+    /// 不够稳定(见 spawn_fg_poller 的 1.5s 窗口) / 平台不支持。
+    #[serde(default)]
+    pub fg_name: String,
 }
 
 impl PtyState {
@@ -53,6 +57,7 @@ impl PtyState {
             "alt": self.alt_screen,
             "fgShell": self.shell_foreground,
             "atPrompt": self.at_prompt(),
+            "fgName": self.fg_name,
         })
         .to_string()
     }
@@ -64,6 +69,8 @@ struct PtyFlags {
     update: Mutex<()>,
     alt_screen: std::sync::atomic::AtomicBool,
     shell_fg: std::sync::atomic::AtomicBool,
+    /// 稳定前台程序名(标签自动命名);空串 = 无。
+    fg_name: Mutex<String>,
     /// 状态变化推给所有已连接的前端。
     tx: tokio::sync::broadcast::Sender<PtyState>,
 }
@@ -75,6 +82,7 @@ impl Default for PtyFlags {
             update: Mutex::new(()),
             alt_screen: std::sync::atomic::AtomicBool::new(false),
             shell_fg: std::sync::atomic::AtomicBool::new(true),
+            fg_name: Mutex::new(String::new()),
             tx,
         }
     }
@@ -90,6 +98,7 @@ impl PtyFlags {
         PtyState {
             alt_screen: self.alt_screen.load(Relaxed),
             shell_foreground: self.shell_fg.load(Relaxed),
+            fg_name: self.fg_name.lock().unwrap().clone(),
         }
     }
 
@@ -107,6 +116,10 @@ impl PtyFlags {
     fn set_shell_fg(&self, v: bool) {
         use std::sync::atomic::Ordering::Relaxed;
         self.change(|f| f.shell_fg.store(v, Relaxed));
+    }
+
+    fn set_fg_name(&self, v: String) {
+        self.change(|f| *f.fg_name.lock().unwrap() = v);
     }
 
     /// 串行化更新;状态确有变化时才推送。
@@ -700,20 +713,100 @@ fn shell_in_foreground(session: &PtySession) -> Option<bool> {
 /// 前台切换发生在 shell 内部,没有事件可订阅;每个会话每次只是一次
 /// 廉价 syscall。它让「不切备用屏幕的子程序」(python / node REPL、
 /// claude 之类内联 TUI)也能被识别——这类程序不会发 1049 序列。
+///
+/// 同时维护「稳定前台程序名」(标签自动命名):同一程序在前台持续 ≥1.5s
+/// 才发布其 comm 名——`ls` / `git status` 这类瞬时命令不再让标签名闪烁;
+/// shell 回到前台立即清空(恢复目录名/用户改过的名字)。已发布的程序
+/// (如长期运行的 vim)保持名字,不因循环重复发布。
 #[cfg(unix)]
 fn spawn_fg_poller(sessions: Arc<SessionMap>) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let live: Vec<Arc<PtySession>> = {
-            let inner = sessions.inner.lock().unwrap();
-            inner.values().cloned().collect()
-        };
-        for session in live {
-            if let Some(fg) = shell_in_foreground(&session) {
-                session.flags.set_shell_fg(fg);
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+    const STABLE_WINDOW: Duration = Duration::from_millis(1500);
+    struct Track {
+        pid: u32,
+        since: Instant,
+    }
+    std::thread::spawn(move || {
+        // session_id → 当前观察的前台程序(pid + 开始时刻)
+        let mut tracks: HashMap<u32, Track> = HashMap::new();
+        // session_id → 已发布(程序 pid, 名字);名字空 = shell 在前台
+        let mut published: HashMap<u32, (u32, String)> = HashMap::new();
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let live: Vec<Arc<PtySession>> = {
+                let inner = sessions.inner.lock().unwrap();
+                inner.values().cloned().collect()
+            };
+            let live_ids: Vec<u32> = live.iter().map(|s| s.pid).collect();
+            for session in live {
+                let sid = session.pid;
+                if let Some(fg) = shell_in_foreground(&session) {
+                    session.flags.set_shell_fg(fg);
+                }
+                let leader = fg_leader_pid(&session);
+                match leader {
+                    // shell 自己占前台(或取不到):清掉程序名
+                    Some(pid) if pid == sid => {
+                        tracks.remove(&sid);
+                        if published.get(&sid).map_or(false, |(_, n)| !n.is_empty()) {
+                            published.insert(sid, (sid, String::new()));
+                            session.flags.set_fg_name(String::new());
+                        }
+                    }
+                    Some(pid) => {
+                        let now = Instant::now();
+                        match tracks.get(&sid) {
+                            Some(t) if t.pid == pid => {
+                                let stable = now.duration_since(t.since) >= STABLE_WINDOW;
+                                let is_new = published
+                                    .get(&sid)
+                                    .map_or(true, |(ppid, _)| *ppid != pid);
+                                if stable && is_new {
+                                    if let Some(name) = fg_program_name(pid) {
+                                        published.insert(sid, (pid, name.clone()));
+                                        session.flags.set_fg_name(name);
+                                    }
+                                }
+                            }
+                            _ => {
+                                tracks.insert(sid, Track { pid, since: now });
+                            }
+                        }
+                    }
+                    None => {
+                        // 前台进程组取不到(进程退出瞬间):视为 shell 回前台
+                        tracks.remove(&sid);
+                    }
+                }
             }
+            // 会话已关闭的,清掉跟踪记录防泄漏
+            tracks.retain(|sid, _| live_ids.contains(sid));
+            published.retain(|sid, _| live_ids.contains(sid));
         }
     });
+}
+
+/// 前台进程组 leader 的 pid(无 tty 控制权时 None)。
+#[cfg(unix)]
+fn fg_leader_pid(session: &PtySession) -> Option<u32> {
+    let master = session.master.lock().unwrap();
+    master.process_group_leader().map(|pg| pg as u32)
+}
+
+/// 前台程序的显示名:Linux 直接读 /proc/<pid>/comm(无额外进程);
+/// 其他平台暂不支持(返回 None,前端保持现有标签名)。
+#[cfg(target_os = "linux")]
+fn fg_program_name(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fg_program_name(_pid: u32) -> Option<String> {
+    None
 }
 
 /// Blocking PTY -> broadcast pump, run once per session on a worker

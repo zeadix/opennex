@@ -47,7 +47,13 @@ const escAll = async () => { await page.keyboard.press("Escape"); await wait(200
  *  工作空间布局在 localStorage,照常恢复)。 */
 // 主面板布局(哪些面板开着)会持久化,且应用卸载时会再写回一次——所以在
 // 应用脚本执行「之前」清掉它,保证每次加载都从默认布局开始。
-const resetLayout = () => { try { localStorage.removeItem("opennex-main-layout"); } catch { /* ignore */ } };
+const resetLayout = () => {
+  try {
+    localStorage.removeItem("opennex-main-layout");
+    localStorage.removeItem("opennex-shell-state");
+    localStorage.removeItem("opennex-shell-migrated");
+  } catch { /* ignore */ }
+};
 await page.addInitScript(resetLayout);
 const fresh = async () => {
   await page.goto(`http://localhost:${HP}/test-tui.html?wsport=${PORT}`, { waitUntil: "load" });

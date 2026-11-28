@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Layout, Model, Actions, DockLocation, Action } from "flexlayout-react";
 // REQUIRED: flexlayout's structural classes (tabsets, tabs, dividers)
@@ -6,8 +6,8 @@ import { Layout, Model, Actions, DockLocation, Action } from "flexlayout-react";
 // collapses into stacked blocks.
 import "flexlayout-react/style/dark.css";
 import {
-  FiCopy, FiEdit2, FiLayers, FiPlus, FiRadio, FiServer,
-  FiTrash2, FiUnlock,
+  FiChevronRight, FiChevronsLeft, FiCopy, FiEdit2, FiLayers, FiPlus, FiRadio,
+  FiServer, FiTrash2, FiUnlock, FiX,
 } from "react-icons/fi";
 import LockOverlay from "./LockOverlay";
 import { sha256, LOCK_SALT, WsTemplate, jsonTermSlots } from "../workspaces";
@@ -25,9 +25,10 @@ import QuickSettingsPage from "../pages/QuickSettingsPage";
 import PromptDialog from "../components/PromptDialog";
 import type { Settings } from "../settings";
 import {
-  NAV_TAB_ID, NAV_TABSET_ID, TERM_TAB_ID, MAIN_TABSET_ID, TERM_TABSET_ID,
+  TERM_TAB_ID,
   canCloseTerminal, collectModelTermSlots, nextSlot,
 } from "./model";
+import { panelTitles } from "./titles";
 import { invoke } from "../terminal/tauri";
 import { t } from "../i18n";
 import type { ShellInfo } from "../shells";
@@ -36,22 +37,10 @@ import { activityStore, broadcastEnabled, broadcastGroup, focusedSlot } from "..
 
 export type Page = "terminal" | "ssh" | "history" | "ai" | "settings" | "remote" | "update" | "favorites" | "monitor" | "sysmon" | "quick-settings";
 
-export const PAGE_TAB_ID: Record<Page, string> = {
-  terminal: TERM_TAB_ID,
-  ssh: "tab-ssh",
-  history: "tab-history",
-  ai: "tab-ai",
-  settings: "tab-settings",
-  remote: "tab-remote",
-  update: "tab-update",
-  favorites: "tab-favorites",
-  monitor: "tab-monitor",
-  sysmon: "tab-sysmon",
-  "quick-settings": "tab-quick-settings",
-};
+/** 右侧工具面板(一次一个)。 */
+export type ToolPanelId = "quick-settings" | "sysmon" | "ai" | "history" | "favorites" | "ssh";
 
 export default function DockRoot({
-  mainModel,
   termModel,
   onModelChange,
   themeId,
@@ -86,8 +75,13 @@ export default function DockRoot({
   onConnectSsh,
   settings,
   onSettings,
+  navOpen,
+  navWidth,
+  onNavWidth,
+  onToggleNav,
+  toolPanel,
+  onCloseToolPanel,
 }: {
-  mainModel: Model;
   termModel: Model;
   onModelChange: () => void;
   themeId: string;
@@ -123,9 +117,16 @@ export default function DockRoot({
   onConnectSsh: (h: SshHost) => void;
   settings: Settings;
   onSettings: (patch: Partial<Settings>) => void;
+  navOpen: boolean;
+  navWidth: number;
+  onNavWidth: (w: number) => void;
+  onToggleNav: () => void;
+  toolPanel: ToolPanelId | null;
+  onCloseToolPanel: () => void;
 }) {
   const T = t(lang);
-  // Main dock: the two unique panels (nav + workspace area).
+  const titles = panelTitles(lang);
+  // Workspace right-click menu / prompts / template hover menu.
   const [rowMenu, setRowMenu] = useState<{ x: number; y: number; wsId: number } | null>(null);
   const [prompt, setPrompt] = useState<
     { title: string; value?: string; onOk: (v: string) => void } | null
@@ -136,6 +137,21 @@ export default function DockRoot({
   // Term-tab context menu state (rename / close).
   const [termTabMenu, setTermTabMenu] = useState<{ x: number; y: number; tabId: string; name: string } | null>(null);
   const [plusMenu, setPlusMenu] = useState<{ x: number; y: number; tabsetId: string } | null>(null);
+  // 标签自动命名:每个 slot 最近一次自动命名的名字;当前标签名等于
+  // 「bash <n>」或上一次的自动名时才允许再次自动改名(用户手动改过的
+  // 名字永久保留)。
+  const autoNamesRef = useRef<Record<number, string>>({});
+  const onAutoName = (slot: number, progName: string) => {
+    const id = `term-${slot}`;
+    const node = termModel.getNodeById(id) as any;
+    if (!node) return;
+    const cur = String(node.getName?.() ?? "");
+    const isAuto = /^bash \d+$/.test(cur) || cur === autoNamesRef.current[slot];
+    if (!isAuto || cur === progName) return;
+    autoNamesRef.current[slot] = progName;
+    termModel.doAction(Actions.renameTab(id, progName));
+    onModelChange();
+  };
   // Broadcast is PER-WORKSPACE: switching (or unmounting) a workspace
   // clears the group so keystrokes never leak into another workspace's
   // terminals.
@@ -220,25 +236,244 @@ export default function DockRoot({
     };
   }, [termTabMenu]);
 
-  const mainFactory = (node: any) => {
-    const comp = node.getComponent();
-    const now = Date.now();
-    if (comp === "nav") {
-      const L = t(lang);
-      // Per-workspace busy slots: the active workspace uses the live
-      // model; others use their committed layout JSON.
-      const wsSlots = (w: any) =>
-        w.id === activeWsId ? collectModelTermSlots(termModel) : jsonTermSlots(w.termJson);
+  // 侧栏拖宽:右缘把手,mousemove 期间夹取 160–420。
+  const startNavResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = navWidth;
+    const move = (ev: MouseEvent) => {
+      onNavWidth(Math.min(420, Math.max(160, startW + ev.clientX - startX)));
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
+  /** New terminal tab inside the tabset that owns `tabsetId` — default
+   * shell, a picked shell, or an SSH host connection. */
+  function onAddTerminalIn(tabsetId: string, sh?: ShellInfo | null, host?: SshHost) {
+    const slot = nextSlot();
+    // 默认 shell 防御:设置指向的 shell 若已不在检测目录(如受限的
+    // rbash 被下架),忽略之。
+    const effShell = shells.some((s) => s.program === settings.shell)
+      ? settings.shell
+      : null;
+    const command = host
+      ? ["ssh", "-p", String(host.port), `${host.user}@${host.host}`]
+      : sh
+        ? [sh.program, ...sh.args]
+        : null;
+    termModel.doAction(
+      Actions.addNode(
+        {
+          type: "tab",
+          id: `term-${slot}`,
+          name: host?.name ?? sh?.name ?? (command ? command[0].split(/[\\/]/).pop()! : `bash ${slot}`),
+          component: "termpane",
+          enableClose: true,
+          enableRenderOnDemand: false,
+          config: { slot, shell: host ? null : effShell, command },
+        },
+        tabsetId,
+        DockLocation.CENTER,
+        -1,
+      ),
+    );
+  }
+
+  // ---- 右侧工具面板内容 ----------------------------------------------------
+  const toolPanelContent = (() => {
+    switch (toolPanel) {
+      case "quick-settings":
+        return <QuickSettingsPage settings={settings} onSettings={onSettings} lang={lang} />;
+      case "sysmon":
+        return <SysmonPage getWsSlots={() => collectModelTermSlots(termModel)} />;
+      case "ai":
+        return (
+          <AiPage
+            uiSnapshot={() => ({
+              workspaces: workspaces.map((w) => ({
+                name: w.name,
+                terminals: w.id === activeWsId ? collectModelTermSlots(termModel) : jsonTermSlots(w.termJson),
+              })),
+              activeWorkspace: workspaces.find((w) => w.id === activeWsId)?.name ?? null,
+              focusedSlot: focusedSlot.value,
+            })}
+          />
+        );
+      case "history":
+        return <HistoryPage />;
+      case "favorites":
+        return <FavoritesPage />;
+      case "ssh":
+        return <SshPage hosts={sshHosts} onHosts={onSshHosts} onConnect={onConnectSsh} />;
+      default:
+        return null;
+    }
+  })();
+
+  // ---- 终端区(每个工作空间自己的 dock model)-----------------------------
+  const activeWs = workspaces.find((w: any) => w.id === activeWsId);
+  const locked = !!activeWs?.locked;
+  const termFactory = (tn: any) => {
+    const tcomp = tn.getComponent();
+    if (tcomp === "termpane") {
+      const cfg = tn.getConfig() ?? {};
       return (
-        <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-panel)] px-2 py-3">
+        <TerminalPane
+          sessionId={cfg.slot ?? 0}
+          workspaceId={activeWsId}
+          themeId={themeId}
+          fontSize={fontSize}
+          shell={cfg.shell}
+          cwd={cfg.cwd}
+          command={cfg.command}
+          name={tn.getName?.()}
+          autoMatch={settings.autoMatch}
+          suggestSource={settings.suggestSource}
+          followCursor={settings.followCursor}
+          copyOnSelect={settings.copyOnSelect}
+          onFontSize={onFontSize}
+          onAutoName={onAutoName}
+        />
+      );
+    }
+    return null;
+  };
+
+  const termArea = (
+    <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="term-dock relative min-h-0 flex-1">
+        <Layout
+          key={activeWsId}
+          model={termModel}
+          factory={termFactory}
+          onModelChange={onModelChange}
+          onAction={(a: Action) => {
+            // Closing a terminal tab is the ONLY thing that ends its
+            // session — unmounts from workspace switches/drag must
+            // not kill the running shell (detach-safe backend).
+            if (a.type === Actions.DELETE_TAB) {
+              if (!canCloseTerminal(termModel, String(a.data?.node ?? ""))) return undefined;
+              const m = /term-(\d+)/.exec(String(a.data?.node ?? ""));
+              if (m) {
+                invoke("close_session", { sessionId: m[1] }).catch(() => {});
+                // A closed terminal must not linger in the broadcast group.
+                broadcastGroup.delete(Number(m[1]));
+              }
+            }
+            return a;
+          }}
+          onRenderTab={(node, renderValues) => {
+            if (node.getComponent() === "termpane") {
+              const slot = Number((/term-(\d+)/.exec(node.getId() ?? "") ?? [])[1] ?? 0);
+              // Right-click a terminal tab: rename / close; 前缀是忙闲点。
+              renderValues.content = (
+                <span
+                  className="flex items-center gap-1.5"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTermTabMenu({ x: e.clientX, y: e.clientY, tabId: node.getId(), name: node.getName() });
+                  }}
+                >
+                  <TabActivityDot slot={slot} />
+                  {node.getName()}
+                </span>
+              );
+            }
+            if (node.getComponent() !== "termpane" || !broadcast) return;
+            const slot = Number((/term-(\d+)/.exec(node.getId() ?? "") ?? [])[1] ?? 0);
+            if (!slot) return;
+            const inGroup = broadcastGroup.has(slot);
+            renderValues.buttons.push(
+              <button
+                key="bcast"
+                className={`icon-btn !p-0.5 ${inGroup ? "!text-[var(--danger)]" : "!text-[var(--text-faint)]"}`}
+                title={inGroup ? T.cBroadcastLeave : T.cBroadcastJoin}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (inGroup) broadcastGroup.delete(slot);
+                  else broadcastGroup.add(slot);
+                  refreshBroadcast((v) => v + 1);
+                }}
+              >
+                <FiRadio size={11} />
+              </button>,
+            );
+          }}
+          onRenderTabSet={(node, renderValues) => {
+            // "+" button on every tabset in the workspace area —
+            // opens the shell/SSH picker at the button position.
+            renderValues.buttons.push(
+              <button
+                key="new-term"
+                className="icon-btn !p-1"
+                title={T.newTerminal}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPlusMenu({ x: e.clientX, y: e.clientY, tabsetId: node.getId() });
+                }}
+              >
+                <FiPlus size={13} />
+              </button>,
+            );
+            // 工作区广播(原导航栏头部)——固定在标签栏最右侧。
+            renderValues.buttons.push(
+              <button
+                key="bcast-toggle"
+                className={`icon-btn !p-1 ${broadcast ? "!text-[var(--danger)]" : ""}`}
+                title={broadcast ? T.cBroadcastStop : T.cBroadcastStart}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleBroadcast();
+                }}
+              >
+                <FiRadio size={13} />
+              </button>,
+            );
+          }}
+        />
+      </div>
+      {locked && (
+        <LockOverlay
+          mode={activeWs?.lockHash ? "unlock" : "set"}
+          onSubmit={async (pwd) => {
+            if (!activeWs) return false;
+            if (activeWs.lockHash) {
+              const hash = await sha256(LOCK_SALT + pwd);
+              if (hash === activeWs.lockHash) {
+                onUnlock(activeWs.id);
+                return true;
+              }
+              return false;
+            }
+            onSetLockPassword(activeWs.id, await sha256(LOCK_SALT + pwd));
+            return true;
+          }}
+        />
+      )}
+    </div>
+  );
+
+  return (
+    <div className="relative z-[1] flex h-full w-full min-h-0">
+      {/* ── 左:工作空间侧栏 ─────────────────────────────────────────── */}
+      {navOpen ? (
+        <nav
+          data-nav-sidebar
+          className="relative flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-[var(--border)] bg-[var(--bg)] px-2 py-3"
+          style={{ width: navWidth }}
+        >
           <div className="flex shrink-0 items-center justify-between px-2 pb-1">
-            <span className="text-[11px] font-semibold tracking-wider text-[var(--text-faint)]">{L.nav}</span>
+            <span className="text-[11px] font-semibold tracking-wider text-[var(--text-faint)]">{T.nav}</span>
             <div className="flex items-center gap-0.5">
-              {/* Order: 新建工作区 → 模板创建 */}
-              <button className="icon-btn !p-1" title={L.newWorkspace} onClick={onCreateWorkspace}>
+              <button className="icon-btn !p-1" title={T.newWorkspace} onClick={onCreateWorkspace}>
                 <FiPlus size={13} />
               </button>
-              {/* 模板按钮：hover 展示模板列表，点击即复制其终端布局 */}
               <div className="relative">
                 <button
                   className="icon-btn !p-1"
@@ -283,6 +518,9 @@ export default function DockRoot({
                   document.body,
                 )}
               </div>
+              <button className="icon-btn !p-1" title={T.navPanel} onClick={onToggleNav}>
+                <FiChevronsLeft size={13} />
+              </button>
             </div>
           </div>
           <div data-testid="workspace-list" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
@@ -306,7 +544,7 @@ export default function DockRoot({
                   <span className="min-w-0 flex-1 truncate">{w.name}</span>
                   <button
                     className="icon-btn !p-0.5 shrink-0 opacity-0 group-hover:opacity-100 hover:!text-[var(--danger)]"
-                    title={L.deleteWorkspace}
+                    title={T.deleteWorkspace}
                     onClick={(e) => { e.stopPropagation(); onDeleteWorkspace(w.id); }}
                   >
                     <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2 2 L10 10 M10 2 L2 10" stroke="currentColor" strokeWidth="1.6" /></svg>
@@ -315,230 +553,40 @@ export default function DockRoot({
               );
             })}
           </div>
-
+          {/* 拖宽把手 */}
+          <div
+            className="absolute inset-y-0 right-0 z-10 w-[3px] cursor-col-resize transition-colors hover:bg-[var(--accent-dim)]"
+            onMouseDown={startNavResize}
+            title={T.navPanel}
+          />
+        </nav>
+      ) : (
+        <div className="flex w-7 shrink-0 flex-col items-center border-r border-[var(--border)] bg-[var(--bg)] pt-1">
+          <button className="icon-btn !p-1" title={T.navPanel} onClick={onToggleNav}>
+            <FiChevronRight size={13} />
+          </button>
         </div>
-      );
-    }
-    // 视图菜单的工具面板：主布局的 dock 面板（与导航/工作区同级），
-    // 不进终端区布局 —— 主 dock 与终端 dock 是两个独立 Model。
-    if (comp === "quick-settings") {
-      return <QuickSettingsPage settings={settings} onSettings={onSettings} lang={lang} />;
-    }
-    if (comp === "sysmon") {
-      return <SysmonPage getWsSlots={() => collectModelTermSlots(termModel)} />;
-    }
-    if (comp === "ai") {
-      return (
-        <AiPage
-          uiSnapshot={() => ({
-            workspaces: workspaces.map((w) => ({
-              name: w.name,
-              terminals: w.id === activeWsId ? collectModelTermSlots(termModel) : jsonTermSlots(w.termJson),
-            })),
-            activeWorkspace: workspaces.find((w) => w.id === activeWsId)?.name ?? null,
-            focusedSlot: focusedSlot.value,
-          })}
-        />
-      );
-    }
-    if (comp === "history") {
-      return <HistoryPage />;
-    }
-    if (comp === "favorites") {
-      return <FavoritesPage />;
-    }
-    if (comp === "ssh") {
-      return <SshPage hosts={sshHosts} onHosts={onSshHosts} onConnect={onConnectSsh} />;
-    }
-    if (comp === "term") {
-      // Workspace area: its own dock model for terminals (and opened pages).
-      const activeWs = workspaces.find((w: any) => w.id === activeWsId);
-      const locked = !!activeWs?.locked;
-      const termFactory = (tn: any) => {
-        const tcomp = tn.getComponent();
-        if (tcomp === "termpane") {
-          const cfg = tn.getConfig() ?? {};
-          return (
-            <TerminalPane
-              sessionId={cfg.slot ?? 0}
-              workspaceId={activeWsId}
-              themeId={themeId}
-              fontSize={fontSize}
-              shell={cfg.shell}
-              cwd={cfg.cwd}
-              command={cfg.command}
-              name={tn.getName?.()}
-              autoMatch={settings.autoMatch}
-              suggestSource={settings.suggestSource}
-              followCursor={settings.followCursor}
-              copyOnSelect={settings.copyOnSelect}
-              onFontSize={onFontSize}
-            />
-          );
-        }
-        // Pages (SSH/history/AI/settings/…) are floating windows now —
-        // the workspace dock hosts TERMINALS only.
-        return null;
-      };
-      return (
-        <div className="relative flex h-full flex-col overflow-hidden">
-          <div className="term-dock relative min-h-0 flex-1">
-            <Layout
-              key={activeWsId}
-              model={termModel}
-              factory={termFactory}
-              onModelChange={onModelChange}
-              onAction={(a: Action) => {
-                // Closing a terminal tab is the ONLY thing that ends its
-                // session — unmounts from workspace switches/drag must
-                // not kill the running shell (detach-safe backend).
-                if (a.type === Actions.DELETE_TAB) {
-                  if (!canCloseTerminal(termModel, String(a.data?.node ?? ""))) return undefined;
-                  const m = /term-(\d+)/.exec(String(a.data?.node ?? ""));
-                  if (m) {
-                    invoke("close_session", { sessionId: m[1] }).catch(() => {});
-                    // A closed terminal must not linger in the broadcast group.
-                    broadcastGroup.delete(Number(m[1]));
-                  }
-                }
-                return a;
-              }}
-              onRenderTab={(node, renderValues) => {
-                if (node.getComponent() === "termpane") {
-                  // Right-click a terminal tab: rename / close.
-                  renderValues.content = (
-                    <span
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setTermTabMenu({ x: e.clientX, y: e.clientY, tabId: node.getId(), name: node.getName() });
-                      }}
-                    >
-                      {node.getName()}
-                    </span>
-                  );
-                }
-                if (node.getComponent() !== "termpane" || !broadcast) return;
-                const slot = Number((/term-(\d+)/.exec(node.getId() ?? "") ?? [])[1] ?? 0);
-                if (!slot) return;
-                const inGroup = broadcastGroup.has(slot);
-                renderValues.buttons.push(
-                  <button
-                    key="bcast"
-                    className={`icon-btn !p-0.5 ${inGroup ? "!text-[var(--danger)]" : "!text-[var(--text-faint)]"}`}
-                    title={inGroup ? T.cBroadcastLeave : T.cBroadcastJoin}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (inGroup) broadcastGroup.delete(slot);
-                      else broadcastGroup.add(slot);
-                      refreshBroadcast((v) => v + 1);
-                    }}
-                  >
-                    <FiRadio size={11} />
-                  </button>,
-                );
-              }}
-              onRenderTabSet={(node, renderValues) => {
-                // "+" button on every tabset in the workspace area —
-                // opens the shell/SSH picker at the button position.
-                renderValues.buttons.push(
-                  <button
-                    key="new-term"
-                    className="icon-btn !p-1"
-                    title={T.newTerminal}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPlusMenu({ x: e.clientX, y: e.clientY, tabsetId: node.getId() });
-                    }}
-                  >
-                    <FiPlus size={13} />
-                  </button>,
-                );
-                // 工作区广播（原导航栏头部）——固定在标签栏最右侧。
-                renderValues.buttons.push(
-                  <button
-                    key="bcast-toggle"
-                    className={`icon-btn !p-1 ${broadcast ? "!text-[var(--danger)]" : ""}`}
-                    title={broadcast ? T.cBroadcastStop : T.cBroadcastStart}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleBroadcast();
-                    }}
-                  >
-                    <FiRadio size={13} />
-                  </button>,
-                );
-              }}
-            />
+      )}
+
+      {/* ── 中:终端 dock 区 ────────────────────────────────────────── */}
+      {termArea}
+
+      {/* ── 右:工具面板(一次一个)────────────────────────────────── */}
+      {toolPanel && (
+        <aside
+          data-toolpanel
+          className="flex min-h-0 w-[360px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg)]"
+        >
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border)] px-3">
+            <span className="text-[15px] font-semibold">{titles[toolPanel] ?? toolPanel}</span>
+            <button className="icon-btn !p-1" title={T.uClose} onClick={onCloseToolPanel}>
+              <FiX size={14} />
+            </button>
           </div>
-          {locked && (
-            <LockOverlay
-              mode={activeWs?.lockHash ? "unlock" : "set"}
-              onSubmit={async (pwd) => {
-                if (!activeWs) return false;
-                if (activeWs.lockHash) {
-                  const hash = await sha256(LOCK_SALT + pwd);
-                  if (hash === activeWs.lockHash) {
-                    onUnlock(activeWs.id);
-                    return true;
-                  }
-                  return false;
-                }
-                onSetLockPassword(activeWs.id, await sha256(LOCK_SALT + pwd));
-                return true;
-              }}
-            />
-          )}
-        </div>
-      );
-    }
-    return null;
-  };
+          <div className="min-h-0 flex-1 overflow-y-auto">{toolPanelContent}</div>
+        </aside>
+      )}
 
-  /** New terminal tab inside the tabset that owns `tabsetId` — default
-   * shell, a picked shell, or an SSH host connection. */
-  function onAddTerminalIn(tabsetId: string, sh?: ShellInfo | null, host?: SshHost) {
-    const slot = nextSlot();
-    // 默认 shell 防御:设置指向的 shell 若已不在检测目录(如受限的
-    // rbash 被下架),忽略之。
-    const effShell = shells.some((s) => s.program === settings.shell)
-      ? settings.shell
-      : null;
-    const command = host
-      ? ["ssh", "-p", String(host.port), `${host.user}@${host.host}`]
-      : sh
-        ? [sh.program, ...sh.args]
-        : null;
-    termModel.doAction(
-      Actions.addNode(
-        {
-          type: "tab",
-          id: `term-${slot}`,
-          name: host?.name ?? sh?.name ?? (command ? command[0].split(/[\\/]/).pop()! : `bash ${slot}`),
-          component: "termpane",
-          enableClose: true,
-          enableRenderOnDemand: false,
-          config: { slot, shell: host ? null : effShell, command },
-        },
-        tabsetId,
-        DockLocation.CENTER,
-        -1,
-      ),
-    );
-  }
-
-  return (
-    <div className="relative z-[1] h-full w-full">
-      <Layout
-        model={mainModel}
-        factory={mainFactory}
-        onModelChange={onModelChange}
-        onAction={(a: Action) => a}
-        onRenderTab={(node, renderValues) => {
-          // Every main-dock tab is PLAIN text — no button/chip chrome.
-          renderValues.content = <span>{node.getName()}</span>;
-        }}
-      />
       {plusMenu &&
         createPortal(
         <ShellPickerMenu
@@ -692,6 +740,12 @@ export default function DockRoot({
         )}
     </div>
   );
+
+  /** Per-workspace busy slots: the active workspace uses the live model;
+   * others use their committed layout JSON. */
+  function wsSlots(w: { id: number; termJson?: unknown }) {
+    return w.id === activeWsId ? collectModelTermSlots(termModel) : jsonTermSlots(w.termJson);
+  }
 }
 
 /** 终端类型选择菜单：默认 Shell + 可选 Shell + 分割线下方的 SSH 主机
@@ -810,6 +864,29 @@ function WorkspaceActivityDot({ slots, lang }: { slots: number[]; lang: Lang }) 
         background: color,
         boxShadow: state === "busy" ? "0 0 6px color-mix(in srgb, var(--danger) 60%, transparent)" : "none",
       }}
+    />
+  );
+}
+
+/** 终端标签前缀的小忙闲点:同一判定(isSlotBusy),6px。slot=0(未知)不显示。 */
+function TabActivityDot({ slot }: { slot: number }) {
+  const [state, setState] = useState<"busy" | "idle" | "none">("none");
+  useEffect(() => {
+    if (!slot) return;
+    const tick = () => {
+      const last = activityStore.map[String(slot)] ?? 0;
+      setState(last <= 0 ? "none" : isSlotBusy(last, Date.now()) ? "busy" : "idle");
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [slot]);
+  if (!slot || state === "none") return null;
+  return (
+    <span
+      aria-hidden="true"
+      className="h-[6px] w-[6px] shrink-0 rounded-full"
+      style={{ background: state === "busy" ? "var(--danger)" : "var(--text-faint)" }}
     />
   );
 }

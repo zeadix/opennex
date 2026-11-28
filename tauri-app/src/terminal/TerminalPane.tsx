@@ -157,6 +157,8 @@ interface TerminalPaneProps {
   copyOnSelect?: boolean;
   onFontSize?: (size: number) => void;
   name?: string;
+  /** 标签自动命名:后端报告稳定前台程序名时回调(空名不回调)。 */
+  onAutoName?: (slot: number, name: string) => void;
 }
 
 export default function TerminalPane(props: TerminalPaneProps) {
@@ -178,6 +180,7 @@ function WorkspaceTerminalPane({
   copyOnSelect,
   onFontSize,
   name,
+  onAutoName,
 }: TerminalPaneProps) {
   const T = useI18n();
   // Keep long-lived PTY callbacks current without restarting the session.
@@ -221,6 +224,8 @@ function WorkspaceTerminalPane({
   autoMatchRef.current = autoMatch;
   const copyOnSelectRef = useRef(copyOnSelect);
   copyOnSelectRef.current = copyOnSelect;
+  const onAutoNameRef = useRef(onAutoName);
+  onAutoNameRef.current = onAutoName;
   // Latch: a palette/history insert rewrote the input line — auto-match
   // must stay closed until the next REAL keystroke (egui's
   // history_menu_just_closed latch).
@@ -492,11 +497,17 @@ function WorkspaceTerminalPane({
       const pty = { known: false, alt: false, fgShell: false, atPrompt: false };
       const rootIsShell = !command?.length || isShellCommand(command?.[0] ?? shell ?? "");
       let wasAtPrompt = false;
-      const applyPtyState = (next: { alt?: unknown; fgShell?: unknown }) => {
+      let lastFgName = "";
+      const applyPtyState = (next: { alt?: unknown; fgShell?: unknown; fgName?: unknown }) => {
         pty.known = true;
         pty.alt = next.alt === true;
         pty.fgShell = next.fgShell !== false;
         pty.atPrompt = pty.fgShell && !pty.alt && rootIsShell;
+        // 标签自动命名:后端只在程序稳定 ≥1.5s 后发布名字(空 = shell)。
+        if (typeof next.fgName === "string" && next.fgName && next.fgName !== lastFgName) {
+          lastFgName = next.fgName;
+          onAutoNameRef.current?.(sessionId, next.fgName);
+        }
         if (pty.atPrompt !== wasAtPrompt) {
           wasAtPrompt = pty.atPrompt;
           buf = "";
@@ -1062,6 +1073,13 @@ function WorkspaceTerminalPane({
       };
       window.addEventListener("opennex-search", onSearchEvent);
       (host as any)._searchEvtCleanup = () => window.removeEventListener("opennex-search", onSearchEvent);
+      // 焦点循环(Ctrl+Shift+Q):侧栏 → 终端 → 工具面板。终端这一站
+      // = 让当前聚焦终端收回键盘焦点。
+      const onFocusEvent = () => {
+        if (focusedSlot.value === sessionId && !disposed) termRef.current?.focus();
+      };
+      window.addEventListener("opennex-focus-terminal", onFocusEvent);
+      (host as any)._focusEvtCleanup = () => window.removeEventListener("opennex-focus-terminal", onFocusEvent);
       // Ctrl+F opens the search strip.
       const onKey = (e: KeyboardEvent) => {
         if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
@@ -1089,6 +1107,8 @@ function WorkspaceTerminalPane({
       (hostRef.current as any)?._lineSetCleanup?.();
       (hostRef.current as any)?._closeSuggestCleanup?.();
       (hostRef.current as any)?._searchEvtCleanup?.();
+      (hostRef.current as any)?._focusEvtCleanup?.();
+      (hostRef.current as any)?._focusEvtCleanup?.();
       window.clearTimeout(histRefreshTimer);
       focusCleanup?.();
       unregisterSocket(sessionId);
