@@ -51,6 +51,32 @@ import CommandPalette, { loadRecentCommands, recordRecentCommand, type CommandIt
 import { SHORTCUT_ACTIONS, shortcutLabel } from "./shortcuts/shortcuts";
 import HistoryOverlay from "./terminal/HistoryOverlay";
 
+/** 首启提示文案:轻点 Alt / 命令面板 / 拖标签分屏。快捷键从实际绑定读取。 */
+function firstRunHints(lang: Lang, bs: Record<ShortcutAction, string>): { title: string; tips: string[]; ok: string } {
+  const alt = bs.historyMenu || "Alt";
+  const cp = bs.commandPalette || "Ctrl+Shift+P";
+  switch (lang) {
+    case "zh":
+      return { title: "快速上手", tips: [`轻点 ${alt} 呼出历史指令`, `${cp} 打开命令面板`, "拖动标签即可分屏"], ok: "知道了" };
+    case "zh-TW":
+      return { title: "快速上手", tips: [`輕點 ${alt} 呼出歷史指令`, `${cp} 開啟命令面板`, "拖曳標籤即可分割"], ok: "知道了" };
+    case "de":
+      return { title: "Schnellstart", tips: [`${alt}-Tipp für den Verlauf`, `${cp} öffnet die Befehlspalette`, "Tabs ziehen zum Teilen"], ok: "Verstanden" };
+    case "fr":
+      return { title: "Démarrage rapide", tips: [`Touchez ${alt} pour l'historique`, `${cp} ouvre la palette`, "Glissez les onglets pour diviser"], ok: "Compris" };
+    case "ja":
+      return { title: "クイックスタート", tips: [`${alt} 単押しで履歴パレット`, `${cp} でコマンドパレット`, "タブをドラッグで分割"], ok: "了解" };
+    case "it":
+      return { title: "Avvio rapido", tips: [`Tocca ${alt} per la cronologia`, `${cp} apre la palette`, "Trascina le schede per dividere"], ok: "Ho capito" };
+    case "ko":
+      return { title: "빠른 시작", tips: [`${alt} 단독 탭으로 기록 팔레트`, `${cp} 명령 팔레트`, "탭을 드래그해 분할"], ok: "알겠어요" };
+    case "hi":
+      return { title: "तेज़ शुरुआत", tips: [`इतिहास के लिए ${alt} टैप करें`, `${cp} कमांड पैलेट`, "विभाजित करने के लिए टैब खींचें"], ok: "समझ गया" };
+    default:
+      return { title: "Quick start", tips: [`Tap ${alt} for command history`, `${cp} opens the command palette`, "Drag tabs to split panes"], ok: "Got it" };
+  }
+}
+
 function filterDefined<T extends object>(v: Partial<T> | null): Partial<T> {
   if (!v) return {};
   return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined && x !== null)) as Partial<T>;
@@ -99,6 +125,20 @@ export default function App() {
   const [activities, setActivities] = useState<Record<string, number>>({});
   const [historyOverlay, setHistoryOverlay] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  // 首次启动的非阻塞提示(3 条);「知道了」后不再出现。
+  const [showHints, setShowHints] = useState(() => {
+    try { return !localStorage.getItem("opennex-hints-v1"); } catch { return false; }
+  });
+  const [hintsReady, setHintsReady] = useState(false);
+  useEffect(() => {
+    if (!showHints) return;
+    const t = window.setTimeout(() => setHintsReady(true), 2000);
+    return () => window.clearTimeout(t);
+  }, [showHints]);
+  const dismissHints = () => {
+    setShowHints(false);
+    try { localStorage.setItem("opennex-hints-v1", "1"); } catch { /* ignore */ }
+  };
   const [windows, setWindows] = useState<FloatWin[]>([]);
   const winZ = useRef(1);
   const updates = useUpdates();
@@ -714,6 +754,26 @@ export default function App() {
     };
   }, []);
 
+  // 教程「试一下」跳页面。
+  useEffect(() => {
+    const onPage = (e: Event) => {
+      const p = (e as CustomEvent<string>).detail;
+      if (typeof p === "string") openPageRef.current(p);
+    };
+    window.addEventListener("opennex-open-page", onPage);
+    return () => window.removeEventListener("opennex-open-page", onPage);
+  }, []);
+
+  // 命令面板之外的入口(空状态按钮、教程「试一下」)复用全局动作执行器。
+  useEffect(() => {
+    const onRun = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (typeof id === "string") runActionRef.current(id as ShortcutAction);
+    };
+    window.addEventListener("opennex-run-action", onRun);
+    return () => window.removeEventListener("opennex-run-action", onRun);
+  }, []);
+
   // The auto-match overlay closes the Alt palette (exclusive pair).
   useEffect(() => {
     const close = () => setHistoryOverlay(false);
@@ -1004,6 +1064,27 @@ export default function App() {
       {toast && (
         <div className="animate-fade-up pointer-events-none fixed left-1/2 top-10 z-[9500] -translate-x-1/2 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-4 py-2 text-[12px] text-[var(--text)] shadow-2xl">
           {toast}
+        </div>
+      )}
+      {showHints && hintsReady && (
+        <div className="animate-fade-up fixed bottom-4 right-4 z-[8400] w-[320px] rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 shadow-[var(--shadow-lift)]">
+          <div className="mb-2 text-[13px] font-semibold">{firstRunHints(lang, loadShortcuts()).title}</div>
+          <ul className="space-y-1.5">
+            {firstRunHints(lang, loadShortcuts()).tips.map((tip, i) => (
+              <li key={i} className="flex items-start gap-2 text-[12px] leading-relaxed text-[var(--text-dim)]">
+                <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-[var(--accent)]" />
+                <span className="min-w-0">{tip}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2 flex justify-end">
+            <button
+              className="rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)] hover:text-[var(--text)]"
+              onClick={dismissHints}
+            >
+              {firstRunHints(lang, loadShortcuts()).ok}
+            </button>
+          </div>
         </div>
       )}
       {windows.map((w) => (

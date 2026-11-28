@@ -1,6 +1,7 @@
 import { useI18n } from '../i18n-context';
 import { useEffect, useState } from "react";
-import { FiCopy, FiTrash2 } from "react-icons/fi";
+import { FiClock, FiCopy, FiTrash2 } from "react-icons/fi";
+import EmptyState from "../components/EmptyState";
 import { invoke } from "../terminal/tauri";
 import { focusedSlot } from "../terminal/registry";
 
@@ -47,9 +48,12 @@ function TerminalHistoryPage({ sessionId }: { sessionId: number }) {
       <div className="w-full min-w-0">
         <h2 className="mb-4 text-[15px] font-semibold">{T.history}</h2>
         {items.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border)] py-12 text-center text-[12px] text-[var(--text-faint)]">
-            {T.historyEmpty}
-          </div>
+          <EmptyState
+            icon={<FiClock size={18} />}
+            text={T.historyEmpty}
+            actionLabel={T.openPalette}
+            onAction={() => window.dispatchEvent(new CustomEvent("opennex-run-action", { detail: "historyMenu" }))}
+          />
         ) : (
           <div className="space-y-1">
             {items.map((e) => (

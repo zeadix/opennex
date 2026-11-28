@@ -1,6 +1,7 @@
 import { useI18n } from '../i18n-context';
 import { useState } from "react";
 import { FiCopy, FiEdit2, FiPlus, FiServer, FiTrash2 } from "react-icons/fi";
+import EmptyState from "../components/EmptyState";
 
 export interface SshHost {
   id: number;
@@ -104,9 +105,12 @@ export default function SshPage({
 
         <div className="space-y-1.5">
           {hosts.length === 0 && (
-            <div className="rounded-lg border border-dashed border-[var(--border)] py-10 text-center text-[12px] text-[var(--text-faint)]">
-              {T.noHosts}
-            </div>
+            <EmptyState
+              icon={<FiServer size={18} />}
+              text={T.noHosts}
+              actionLabel={T.uNew}
+              onAction={() => openForm()}
+            />
           )}
           {hosts.map((h) => (
             <div key={h.id}

@@ -1,6 +1,7 @@
 import { useI18n } from '../i18n-context';
 import { useEffect, useRef, useState, useSyncExternalStore, KeyboardEvent } from "react";
-import { FiSend, FiCpu, FiPlay, FiSkipForward, FiPlus, FiTrash2, FiRefreshCw, FiClock } from "react-icons/fi";
+import { FiSend, FiCpu, FiPlay, FiSkipForward, FiPlus, FiTrash2, FiRefreshCw, FiClock , FiMessageSquare } from "react-icons/fi";
+import EmptyState from "../components/EmptyState";
 import { invoke } from "../terminal/tauri";
 import { focusedSlot, sendTo } from "../terminal/registry";
 import { addAiTask, getAiTasks, removeAiTask, stopAllTasks, subscribeAiTasks } from "../aiTasks";
@@ -682,8 +683,13 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {messages.length === 0 && (
-          <div className="pt-16 text-center text-[12px] text-[var(--text-faint)]">
-            {T.uChatEmpty}
+          <div className="pt-10">
+            <EmptyState
+              icon={<FiMessageSquare size={18} />}
+              text={T.uChatEmpty}
+              actionLabel={T.uConfigModel}
+              onAction={() => setEditing(true)}
+            />
           </div>
         )}
         <div className="space-y-3">

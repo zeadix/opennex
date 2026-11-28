@@ -1,6 +1,7 @@
 import { useI18n } from '../i18n-context';
 import { useState } from "react";
 import { FiEdit2, FiFolder, FiPlus, FiTrash2 } from "react-icons/fi";
+import EmptyState from "../components/EmptyState";
 import { focusedSlot, sendTo } from "../terminal/registry";
 import { FavFolder, loadFolders, newFolderId, persistFolders } from "../favorites";
 import PromptDialog from "../components/PromptDialog";
@@ -15,9 +16,27 @@ export default function FavoritesPage() {
   const [prompt, setPrompt] = useState<{ title: string; value?: string; onOk: (v: string) => void } | null>(null);
 
   const save = (next: FavFolder[]) => {
+  const openNewFolder = () =>
+    setPrompt({
+      title: T.uNewFolder,
+      onOk: (v) => {
+        const f: FavFolder = { id: newFolderId(), name: v, items: [] };
+        save([...folders, f]);
+        setActiveId(f.id);
+      },
+    });
     setFolders(next);
     persistFolders(next);
   };
+  const openNewFolder = () =>
+    setPrompt({
+      title: T.uNewFolder,
+      onOk: (v) => {
+        const f: FavFolder = { id: newFolderId(), name: v, items: [] };
+        save([...folders, f]);
+        setActiveId(f.id);
+      },
+    });
   const active = folders.find((f) => f.id === activeId) ?? folders[0] ?? null;
 
   const addItem = () => {
@@ -46,25 +65,19 @@ export default function FavoritesPage() {
           <button
             className="icon-btn !p-1"
             title={T.uNewFolder}
-            onClick={() =>
-              setPrompt({
-                title: T.uNewFolder,
-                onOk: (v) => {
-                  const f: FavFolder = { id: newFolderId(), name: v, items: [] };
-                  save([...folders, f]);
-                  setActiveId(f.id);
-                },
-              })
-            }
+            onClick={openNewFolder}
           >
             <FiPlus size={13} />
           </button>
         </div>
         <div className="flex-1 overflow-y-auto px-2">
           {folders.length === 0 && (
-            <div className="px-2 py-4 text-[11px] leading-relaxed text-[var(--text-faint)]">
-              {T.uNewFolderHint}
-            </div>
+            <EmptyState
+              icon={<FiFolder size={16} />}
+              text={T.uNewFolderHint}
+              actionLabel={T.uNewFolder}
+              onAction={openNewFolder}
+            />
           )}
           {folders.map((f) => (
             <div
