@@ -97,6 +97,12 @@ await page.locator("input:visible").first().type("mod");
 await wait(400);
 await shot("search-bar"); await escAll();
 
+await page.keyboard.press("Control+Shift+p"); await wait(500);
+await shot("command-palette");
+await page.keyboard.type("theme"); await wait(300);
+await shot("command-palette-search");
+await escAll(); await wait(250);
+
 await page.mouse.click(640, 360, { button: "right" }); await wait(400);
 await shot("ctx-terminal"); await escAll();
 await page.locator(".term-dock .flexlayout__tab_button").first().click({ button: "right" }); await wait(400);

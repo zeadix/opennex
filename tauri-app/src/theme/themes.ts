@@ -309,7 +309,8 @@ export function ensureContrast(
 export function guardedColors(
   colors: ThemeColors,
 ): Pick<ThemeColors, "textFaint" | "textDim" | "accent"> {
-  const surfaces = [colors.bg, colors.bgPanel, colors.bgElevated];
+  // bgHover 也在守卫集合里:浮层行(hover 背景)上会叠 text-faint/dim 文字。
+  const surfaces = [colors.bg, colors.bgPanel, colors.bgElevated, colors.bgHover];
   return {
     textFaint: ensureContrast(colors.textFaint, colors.text, surfaces),
     textDim: ensureContrast(colors.textDim, colors.text, surfaces),

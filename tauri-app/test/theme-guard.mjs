@@ -26,7 +26,7 @@ const result = await page.evaluate(async () => {
   // 2) 每套内置主题:守卫后三类颜色对所有表面 ≥ 4.5
   for (const th of m.THEMES) {
     const g = m.guardedColors(th.colors);
-    const surfaces = [th.colors.bg, th.colors.bgPanel, th.colors.bgElevated];
+    const surfaces = [th.colors.bg, th.colors.bgPanel, th.colors.bgElevated, th.colors.bgHover];
     for (const [key, val] of Object.entries(g)) {
       for (const s of surfaces) {
         const c = m.contrastRatio(val, s);
