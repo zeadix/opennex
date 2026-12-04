@@ -25,7 +25,7 @@ import { webkit } from "playwright";
 import { startFakePtyServer } from "./lib/fake-pty-server.mjs";
 
 const PORT = 19997;
-const URL_ = `http://localhost:5184/test-tui.html?wsport=${PORT}`;
+const URL_ = `http://localhost:${process.env.HARNESS_PORT || 5185}/test-tui.html?wsport=${PORT}`;
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push({ name, ok });

@@ -4,6 +4,7 @@ import { FiClock, FiCopy, FiTrash2 } from "react-icons/fi";
 import EmptyState from "../components/EmptyState";
 import { invoke } from "../terminal/tauri";
 import { focusedSlot } from "../terminal/registry";
+import { copyToClipboard } from "../terminal/clipboard";
 
 interface HistEntry {
   id: number;
@@ -34,7 +35,7 @@ function TerminalHistoryPage({ sessionId }: { sessionId: number }) {
   }, [sessionId]);
 
   const copy = async (e: HistEntry) => {
-    await navigator.clipboard.writeText(e.cmd);
+    await copyToClipboard(e.cmd);
     setCopied(e.id);
     setTimeout(() => setCopied(null), 1200);
   };

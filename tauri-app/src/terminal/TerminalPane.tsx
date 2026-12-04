@@ -37,6 +37,7 @@ export function beginOverlayDrag(e: React.MouseEvent, apply: (x: number, y: numb
   window.addEventListener("mouseup", up);
 }
 import { invoke } from "./tauri";
+import { copyToClipboard, pasteFromClipboard } from "./clipboard";
 import { mixColors } from "../theme/themes";
 
 /** 搜索高亮装饰色:以当前终端底色为基色调入黄色——深色主题得到暗黄底
@@ -307,19 +308,17 @@ function WorkspaceTerminalPane({
     };
   }, [ctx]);
 
+  // 右键菜单的复制/粘贴:统一走剪贴板封装(原生插件 → Web API 三级兜底)。
+  // 此前这里直接用 navigator.clipboard,WebKitGTK 下经常静默失败。
   const copySelection = async () => {
     const sel = termRef.current?.getSelection() ?? "";
-    if (sel) await navigator.clipboard.writeText(sel);
+    if (sel) await copyToClipboard(sel);
     setCtx(null);
     termRef.current?.focus();
   };
   const pasteClipboard = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text) termRef.current?.paste(text);
-    } catch {
-      /* clipboard read denied by the webview */
-    }
+    const text = await pasteFromClipboard();
+    if (text) termRef.current?.paste(text);
     setCtx(null);
     termRef.current?.focus();
   };
@@ -370,6 +369,8 @@ function WorkspaceTerminalPane({
     // 字号/字体变化（font effect 与 Ctrl+滚轮）后的重适配入口：
     // 执行命令后的延迟历史刷新定时器（IIFE 内登记，清理在这里）。
     let histRefreshTimer: number | undefined;
+    // 几何自愈审计定时器（IIFE 内登记,清理在这里）。
+    let auditTimer: number | undefined;
     // xterm textarea 的 focus 同步（IIFE 内异步挂载，清理在这里）。
     let focusCleanup: (() => void) | null = null;
     // fit 重算列数 → 把新 cols/rows 同步给 PTY（经 registry socket）。
@@ -389,6 +390,9 @@ function WorkspaceTerminalPane({
         }
       },
     };
+    // WS 未就绪期间发出的 resize 会静默丢失:onopen 后强制同步一次,
+    // 保证 PTY 与 xterm 网格一致(重挂载/重连后不再残留旧尺寸)。
+    let resizePending = false;
 
     (async () => {
       invoke<Array<{ id: number; cmd: string; hits: number }>>("get_history", { sessionId: String(sessionId) })
@@ -933,21 +937,28 @@ function WorkspaceTerminalPane({
       // 拖拽/布局收尾后的「重绘补偿」:中间尺寸的 resize 会让 TUI 按
       // 中间宽度重绘,留下主题背景色从缝隙里露出的破损帧;settled 后
       // 补发一次同尺寸 resize(SIGWINCH 同尺寸也会投递),强制 TUI
-      // 全量重绘,把破损帧整体覆盖掉。
+      // 全量重绘,把破损帧整体覆盖掉。150ms:配合 80ms 的 RO debounce,
+      // 从最后一次布局变化到 TUI 全量重绘 ≤ ~250ms(此前 200+300ms,
+      // 用户在每次调整宽度后有半秒以上看到主题底色条带)。
       let pokeTimer: number | null = null;
       pokeResizeRef.current = () => {
         if (pokeTimer !== null) window.clearTimeout(pokeTimer);
         pokeTimer = window.setTimeout(() => {
           pokeTimer = null;
           sendResize(true);
-        }, 300);
+        }, 150);
       };
       function sendResize(force = false) {
-        if (
-          ws &&
-          ws.readyState === WebSocket.OPEN &&
-          (force || term.cols !== cols || term.rows !== rows)
-        ) {
+        if (!ws) return;
+        if (ws.readyState !== WebSocket.OPEN) {
+          // WS 未就绪:标记挂起,onopen 后强制补发(此前直接丢弃,
+          // 重挂载/重连场景下 PTY 残留旧尺寸 → TUI 按旧尺寸绘制,
+          // 终端底色从右侧/下方露出)。
+          if (force || term.cols !== cols || term.rows !== rows) resizePending = true;
+          return;
+        }
+        if (force || term.cols !== cols || term.rows !== rows) {
+          resizePending = false;
           cols = term.cols;
           rows = term.rows;
           // MUST be a TEXT frame: the backend routes Text frames to the
@@ -967,7 +978,8 @@ function WorkspaceTerminalPane({
       };
       // Debounced resize: the dock settles over several frames — resizing
       // the PTY at every intermediate width makes readline repaint the
-      // prompt each time.
+      // prompt each time. 80ms:拖拽中每次停顿都会同步一次 PTY(与原生
+      // 终端一致,TUI 实时跟随),最后一次变化后 ~230ms 内全量收敛。
       let roTimer: number | null = null;
       // 焦点跟随可见性:终端从隐藏变为可见(启动恢复、新建终端、标签被选中、
       // 切换工作空间)时把键盘焦点交给它。flexlayout 用 display:none 隐藏非
@@ -994,18 +1006,52 @@ function WorkspaceTerminalPane({
           const el = hostRef.current;
           if (!el || el.clientWidth < 60 || el.clientHeight < 40) return;
           try {
-            // 先按容器即时 fit(xterm 画布跟随),但 PTY resize 统一走
-            // pokeFinalResize 的 settled 发送:拖拽期间不向 TUI 发中间
-            // 尺寸,避免应用按中间宽度反复重绘出破损帧
+            // fit 跟随容器,xterm 网格立即更新;PTY resize 立即发送(网格
+            // 与 PTY 的不一致窗口压到最小),settled 后 poke 再补偿一次
+            // 全量重绘覆盖破损帧。
             fit.fit();
+            sendResize();
             pokeResizeRef.current();
           } catch {
             /* zero-size during layout */
           }
-        }, 200);
+        }, 80);
       });
       ro.observe(hostRef.current!);
-      ws.onopen = () => sendResize();
+      ws.onopen = () => sendResize(true);
+      // Web 字体异步加载会改变格度量(WebKitGTK 实测行高 15→17px 变化):
+      // xterm 只在真正 resize 时重测字符尺寸,启动后若用户不调整大小,
+      // 网格与 PTY 一直按字体加载前的度量运行 → 底部行溢出裁剪、CJK/
+      // 表格观感错位。字体就绪后立即重测 + 重适配 + 强制同步 PTY。
+      try {
+        (document as any).fonts?.ready?.then(() => {
+          if (disposed) return;
+          try {
+            (term as any)?._core?._charSizeService?.measure?.();
+          } catch { /* 私有路径缺失则跳过重测 */ }
+          fitRef.current?.fitAndSync();
+          sendResize(true);
+        });
+      } catch { /* fonts API 不可用 */ }
+      // 几何自愈审计:每 2s 校对一次 xterm 网格与容器(可见时)。任何错过
+      // RO 的路径(字体度量漂移、布局竞态、拖拽中丢事件)在此收敛,主题
+      // 底色条带最多存活 2s 而不是永久残留。
+      auditTimer = window.setInterval(() => {
+        if (disposed || document.hidden) return;
+        const el = hostRef.current;
+        if (!el || el.clientWidth < 60 || el.clientHeight < 40) return;
+        try {
+          const prop = fit.proposeDimensions();
+          if (prop && (prop.cols !== term.cols || prop.rows !== term.rows)) {
+            fit.fit();
+            sendResize(true);
+          } else if (resizePending) {
+            sendResize(true);
+          }
+        } catch {
+          /* ignore */
+        }
+      }, 2000);
       // 兜底:状态帧是连接后的第一帧,正常毫秒级到达。万一它没来(协议被
       // 将来的改动弄坏等),宁可退回「按提示符处理」的旧行为,也不能让
       // 自动匹配整个失效——全屏 TUI 仍由上面 xterm 的备用屏幕判定挡住。
@@ -1023,32 +1069,9 @@ function WorkspaceTerminalPane({
       host.addEventListener("wheel", onWheel, { passive: false });
       (host as any)._wheelCleanup = () => host.removeEventListener("wheel", onWheel);
       // 拖选即复制（设置可关）：松开鼠标时把选中文本送入剪贴板。
-      // navigator.clipboard 在 WebKitGTK 的非安全上下文里可能不存在，
-      // 需要退回 隐藏 textarea + execCommand 的传统路径。
-      const copyText = async (text: string): Promise<boolean> => {
-        try {
-          if (navigator.clipboard?.writeText) {
-            await navigator.clipboard.writeText(text);
-            return true;
-          }
-        } catch {
-          /* fall through to the legacy path */
-        }
-        try {
-          const ta = document.createElement("textarea");
-          ta.value = text;
-          ta.setAttribute("readonly", "");
-          ta.style.position = "fixed";
-          ta.style.top = "-1000px";
-          document.body.appendChild(ta);
-          ta.select();
-          const ok = document.execCommand("copy");
-          ta.remove();
-          return ok;
-        } catch {
-          return false;
-        }
-      };
+      // copyToClipboard = 原生插件 → Web API → execCommand 三级兜底
+      // (WebKitGTK 下 navigator.clipboard 不可靠,见 clipboard.ts)。
+      const copyText = copyToClipboard;
       const onMouseUp = () => {
         if (!copyOnSelectRef.current) return;
         const sel = term.getSelection();
@@ -1137,6 +1160,7 @@ function WorkspaceTerminalPane({
       (hostRef.current as any)?._termActionCleanup?.();
       (window as any).__opennexTermActionCleanup?.();
       window.clearTimeout(histRefreshTimer);
+      window.clearInterval(auditTimer);
       focusCleanup?.();
       unregisterSocket(sessionId);
       ws?.close();

@@ -25,6 +25,7 @@ tower = { version = "0.5", features = ["util"] }
 uuid = { version = "1", features = ["v4"] }
 ureq = { version = "2", features = ["json"] }
 sysinfo = "0.33"
+tauri-plugin-clipboard-manager = "2.5.0"
 
 # 仅测试用(两者本就是依赖图里的传递依赖,不引入新 crate)
 [dev-dependencies]

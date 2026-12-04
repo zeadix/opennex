@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { FiGlobe, FiWifi, FiCopy, FiPlay, FiSquare, FiRefreshCw, FiCommand } from "react-icons/fi";
 import { invoke } from "../terminal/tauri";
+import { copyToClipboard } from "../terminal/clipboard";
 
 interface RemoteInfo {
   url: string;
@@ -69,14 +70,13 @@ export default function RemotePage({ initialTab = "lan" }: { initialTab?: "lan" 
     return <div className="p-8 text-[13px] text-[var(--text-faint)]">{T.uLoading}</div>;
   }
 
-  const copyAddr = (url?: string | null) => {
+  const copyAddr = async (url?: string | null) => {
     if (!url) return;
-    navigator.clipboard.writeText(url).then(
-      () => window.dispatchEvent(
+    if (await copyToClipboard(url)) {
+      window.dispatchEvent(
         new CustomEvent("opennex-toast", { detail: { text: T.uCopiedClipboard, ms: 1200 } }),
-      ),
-      () => {},
-    );
+      );
+    }
   };
   const hostOf = (url: string) => {
     try { return new URL(url).host; } catch { return url; }
