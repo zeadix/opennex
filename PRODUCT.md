@@ -19,5 +19,6 @@ OpenNex 是一个跨平台(Windows/macOS/Linux)工作空间终端管理器:多�
 - 弹窗与浮窗可 Esc 关闭（终端焦点内的 Esc 永远属于终端程序）；危险操作有确认；反馈走 toast（可读不依赖时长）
 - 应用快捷键一律 `Ctrl+Shift+…`（终端友好方案，默认表见 `tauri-app/src/shortcuts/shortcuts.ts`）；`Ctrl+字母/F 键` 留给终端程序；经典(旧 egui)方案可在设置切回
 - 外壳层级：左侧固定工作空间侧栏（可折叠/拖宽，<1000px 自动折叠）、单条终端标签栏（自动命名：稳定前台程序名 ≥1.5s 才改）、右侧工具面板一次一个（AI/历史/收藏/SSH/系统资源/快捷设置）
+- 终端显示（三平台一致，实现见 `tauri-app/src/terminal/render.ts`，回归 `test/terminal-render.mjs`）：画布渲染器逐格拷贝字形（中文/符号不拉动后续字符），盒线与块元素程序绘制、不依赖系统字体；容器无内边距，不足一格的余量用最后一列/行的底色延伸；CJK 回退用内置 Maple Mono CN 子集（`scripts/build-cjk-subset.py`，汉字恰为两格，OFL）
 - 空状态必须说明能做什么并给一个主按钮（EmptyState 组件）
 - i18n：9 语言全量覆盖，禁止 UI 层硬编码文案

@@ -17,13 +17,11 @@
   --accent-soft: #ff5a2824;
   --danger: #e5484d;
   --success: #22c55e;
-  /* 终端字体栈:JBM 为拉丁主字体;其后跟随常见 CJK 等宽字体(系统装有
-     即生效)——CJK 等宽的 Latin:CJK 宽度恰为 1:2,中文与表格对齐不再
-     松散(JBM 本身无 CJK,fallback 到比例字体时每字间隙明显)。注意
-     @fontsource 的 JBM 子集不含 U+2500 制表符,框线字符由回退字体渲染,
-     实测各候选回退的框线均可无缝衔接。 */
-  --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", "Noto Sans Mono CJK SC",
-          "Sarasa Mono SC", "Maple Mono NF CN", ui-monospace, monospace;
+  /* 终端字体栈。运行时由 App.tsx 覆盖为 DEFAULT_TERM_FONT(与这里保持一致),
+     这里只是首帧的缺省值。 */
+  --mono: "JetBrains Mono", "OpenNex CJK", "Cascadia Code", "Fira Code", "DejaVu Sans Mono",
+          Menlo, Consolas, "Noto Sans Mono CJK SC", "Sarasa Mono SC", "Maple Mono NF CN",
+          "PingFang SC", "Microsoft YaHei", ui-monospace, monospace;
   --radius-sm: 6px;
   --radius: 10px;
   --radius-lg: 14px;
@@ -69,11 +67,39 @@ select optgroup {
 }
 img, svg { -webkit-user-drag: none; }
 
+/* 终端的中文/符号回退字体(Maple Mono CN 子集,见 scripts/build-cjk-subset.py)。
+   拉丁步进与 JetBrains Mono 相同(0.6em),汉字恰好 1.2em = 两格——系统自带的
+   CJK 字体汉字都是 1em,放进两格会各留 0.2em 空隙,而且三个系统字形各异。 */
+@font-face {
+  font-family: "OpenNex CJK";
+  font-style: normal;
+  font-weight: 400;
+  src: url("./assets/fonts/opennex-cjk.woff2") format("woff2");
+  font-display: swap;
+}
+
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text-faint) 70%, transparent); border-radius: 6px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
 ::-webkit-scrollbar-thumb:active { background: var(--accent); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; border-radius: 0; }
+
+/* 终端:滚动条不占位,网格贴到容器右缘(原生终端的做法;三个平台一致)。
+   滚动位置改由终端自绘的悬浮滑块指示。 */
+.term-host .xterm-viewport { scrollbar-width: none; }
+.term-host .xterm-viewport::-webkit-scrollbar { width: 0; height: 0; }
+.term-host .term-scrollbar {
+  position: absolute;
+  right: 3px;
+  width: 4px;
+  border-radius: 999px;
+  background: var(--text-faint);
+  background: color-mix(in srgb, var(--text) 40%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.35s ease;
+  z-index: 4;
+}
 
 /* Keep the resize hit area off the pane's right-edge scrollbar. */
 .flexlayout__splitter_horz::before {

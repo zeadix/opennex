@@ -24,6 +24,7 @@ import { useSettings } from "./settings";
 import { loadLang, saveLang, t, LANGS, Lang } from "./i18n";
 import { loadShortcuts, matchesBinding, isBareModifier, bareModifierEventKey, consumeMigrationNotice, type ShortcutAction } from "./shortcuts/shortcuts";
 import { activityStore, broadcastGroup, focusedSlot, isEditableOutsideTerminal } from "./terminal/registry";
+import { DEFAULT_TERM_FONT } from "./terminal/fontStack";
 import type { ShellInfo } from "./shells";
 import { checkForUpdates, startUpdateCheck, useUpdates } from "./updates";
 import { startAiTaskTicker } from "./aiTasks";
@@ -834,11 +835,7 @@ export default function App() {
     const root = document.documentElement;
     if (effFonts.uiFont) root.style.setProperty("--ui-font", effFonts.uiFont);
     else root.style.removeProperty("--ui-font");
-    root.style.setProperty(
-      "--mono",
-      effFonts.termFont ||
-        '"JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, monospace',
-    );
+    root.style.setProperty("--mono", effFonts.termFont || DEFAULT_TERM_FONT);
     window.dispatchEvent(new CustomEvent("opennex-terminal-theme"));
   }, [effFonts]);
 

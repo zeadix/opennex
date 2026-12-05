@@ -27,11 +27,22 @@ await page.waitForTimeout(9000);
 // 几何:终端内容(最后一行)与下方空白
 const g = await page.evaluate(() => {
   const screen = document.querySelector(".xterm-screen");
-  const rows = document.querySelectorAll(".xterm-rows > div");
   const sr = screen.getBoundingClientRect();
-  let last = 0;
-  rows.forEach(r => { if ((r.textContent || "").trim()) last = Math.max(last, r.getBoundingClientRect().bottom); });
-  return { sr: { l: sr.left, t: sr.top, r: sr.right, b: sr.bottom }, lastTextBottom: last, rowCount: rows.length };
+  // 画布渲染器下 DOM 里没有逐行节点:缓冲区文本与行列数从 pane 的调试句柄读。
+  const term = screen.closest("[data-term-slot]")?._opennexTerm;
+  if (!term) throw new Error("no _opennexTerm handle on the pane");
+  const buf = term.buffer.active;
+  const rowH = sr.height / term.rows;
+  let last = -1;
+  for (let y = 0; y < term.rows; y++) {
+    const line = buf.getLine(buf.viewportY + y);
+    if (line && line.translateToString().trim()) last = y;
+  }
+  return {
+    sr: { l: sr.left, t: sr.top, r: sr.right, b: sr.bottom },
+    lastTextBottom: last >= 0 ? sr.top + (last + 1) * rowH : 0,
+    rowCount: term.rows,
+  };
 });
 console.log("geometry:", JSON.stringify(g));
 
@@ -45,17 +56,14 @@ await page.mouse.move(g.sr.l + 300, g.lastTextBottom - 25, { steps: 10 });
 await page.mouse.up();
 await page.waitForTimeout(400);
 
+// 选区由 xterm 的选择模型持有(画布渲染器把它画在 canvas 上,DOM 里没有
+// 选区节点),直接问终端。
 const sel = await page.evaluate(() => {
-  const el = document.querySelector(".xterm-selection");
-  const rects = el ? Array.from(el.querySelectorAll("div,span")).map(x => Math.round(x.getBoundingClientRect().width)) : [];
-  return {
-    layerExists: !!el,
-    layerW: el ? Math.round(el.getBoundingClientRect().width) : 0,
-    childRects: rects.slice(0, 4),
-  };
+  const term = document.querySelector("[data-term-slot]")?._opennexTerm;
+  const text = term.getSelection() || "";
+  return { has: term.hasSelection(), len: text.length, text: text.slice(0, 60) };
 });
 console.log("blank-start drag selection:", JSON.stringify(sel));
-const selPx = (sel.childRects || []).reduce((a, b) => a + b, 0);
-console.log(selPx > 0 ? `PASS: 选区已产生(${(sel.childRects || []).length} 行, 合计 ${selPx}px)` : "FAIL: 无选区");
+console.log(sel.has && sel.len > 0 ? `PASS: 选区已产生(${sel.len} 个字符)` : "FAIL: 无选区");
 await page.screenshot({ path: "/tmp/blank-drag.png" });
 await b.close();

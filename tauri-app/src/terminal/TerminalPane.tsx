@@ -39,6 +39,18 @@ export function beginOverlayDrag(e: React.MouseEvent, apply: (x: number, y: numb
 import { invoke } from "./tauri";
 import { copyToClipboard, pasteFromClipboard } from "./clipboard";
 import { mixColors } from "../theme/themes";
+import { DEFAULT_TERM_FONT, preloadTermFallback } from "./fontStack";
+import {
+  createEdgeFill,
+  dropScrollbarAllowance,
+  guardCanvasBacking,
+  installRenderer,
+  tuneCellWidth,
+  type EdgeTheme,
+} from "./render";
+
+/** 最近一次读到的终端主题色中「底色延伸」要用的部分(所有 pane 共用同一套 CSS 变量)。 */
+let edgeTheme: EdgeTheme = { background: "#0b0e14", ansi: [] };
 
 /** 搜索高亮装饰色:以当前终端底色为基色调入黄色——深色主题得到暗黄底
  * (浅色文字仍可读),浅色主题得到淡黄底(深色文字仍可读)。decorations
@@ -89,8 +101,10 @@ function readTerminalTheme() {
   const v = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
   // Dedicated --term-* tokens (theme editor) fall back to the UI colors.
   const ansi = Array.from({ length: 16 }, (_, i) => v(`--term-ansi-${i}`, "#000000"));
+  const background = v("--term-background", v("--bg", "#0b0e14"));
+  edgeTheme = { background, ansi };
   return {
-    background: v("--term-background", v("--bg", "#0b0e14")),
+    background,
     foreground: v("--term-foreground", v("--text", "#d7dce7")),
     cursor: v("--term-cursor", v("--accent", "#4fc3f7")),
     cursorAccent: v("--bg", "#0b0e14"),
@@ -189,6 +203,8 @@ function WorkspaceTerminalPane({
   Tref.current = T;
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  /** 悬浮滚动滑块(滚动时出现,停下后淡出)。 */
+  const thumbRef = useRef<HTMLDivElement | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   // 搜索命中计数(来自 SearchAddon 事件),转发给搜索条显示 2/3 或「无结果」。
   const [searchRes, setSearchRes] = useState<{ index: number; count: number } | null>(null);
@@ -326,11 +342,14 @@ function WorkspaceTerminalPane({
   useEffect(() => {
     const term = new Terminal({
       fontSize: fontSize ?? 14,
-      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace",
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono") || DEFAULT_TERM_FONT,
       cursorBlink: true,
       allowProposedApi: true,
       // 背景图片功能需要 xterm 背景可透明（无背景图时主题底色仍不透明）。
       allowTransparency: true,
+      // 比单元格宽的回退字形(某些字体里的全角箭头等)横向压进本格,不压到
+      // 右邻字符上。只有画布渲染器实现了它。
+      rescaleOverlappingGlyphs: true,
       theme: readTerminalTheme(),
     });
     termRef.current = term;
@@ -344,22 +363,64 @@ function WorkspaceTerminalPane({
     const search = new SearchAddon();
     searchRef.current = search;
     term.loadAddon(search);
-    // NOTE: no WebGL addon by default — WebKitGTK's WebGL regularly
-    // renders a fully BLACK viewport on Linux GPU stacks, which read as
-    // "the terminal is empty and inputs go nowhere". The 2D canvas
-    // renderer is the stable path here; add WebGL behind a setting once
-    // verified per-machine.
     term.open(hostRef.current!);
-    try {
-      fit.fit();
-    } catch {
-      /* container not laid out yet */
-    }
-
+    // 调试/测试入口:画布渲染器下 DOM 里不再有逐行节点,回归用例从这里读
+    // 行列数、格尺寸和缓冲区文本(见 test/mouse-accuracy.mjs 等)。
+    (hostRef.current as any)._opennexTerm = term;
+    preloadTermFallback();
     let ws: WebSocket | null = null;
     let disposed = false;
     let rows = term.rows;
     let cols = term.cols;
+    // 画布渲染器:逐格拷贝字形(网格锁定,中文/符号不再拉动后面的字符),
+    // 盒线与块元素由程序绘制,不依赖系统字体;初始化失败则留在 DOM 渲染器。
+    // (不用 WebGL:WebKitGTK 在部分 Linux 显卡栈上整屏渲染成黑色。)
+    const renderer = installRenderer(term);
+    const unguardCanvas = renderer.canvas ? guardCanvasBacking(term, hostRef.current!) : () => {};
+    dropScrollbarAllowance(term);
+    const edgeFill = createEdgeFill(term, hostRef.current!, () => edgeTheme);
+    // 字号/字体/DPR 变化后先把格宽就近取整,再按容器重算列数。
+    const refit = () => {
+      tuneCellWidth(term, renderer.canvas);
+      fit.fit();
+      edgeFill.paint();
+    };
+    try {
+      refit();
+    } catch {
+      /* container not laid out yet */
+    }
+    // Web 字体是异步到位的(含按 unicode-range 懒加载的子集)。画布渲染器
+    // 把字形栅格化进图集:字体到位前画进去的是回退字体的字形,不会自己
+    // 更新——每次字体加载完成都作废整本图集,并按新的字体度量重新适配。
+    const onFontsLoaded = () => {
+      if (disposed) return;
+      renderer.fontsLoaded();
+      try {
+        (term as any)?._core?._charSizeService?.measure?.();
+        refit();
+      } catch {
+        /* not laid out yet */
+      }
+    };
+    const fontsApi = (document as any).fonts;
+    fontsApi?.ready?.then?.(onFontsLoaded);
+    fontsApi?.addEventListener?.("loadingdone", onFontsLoaded);
+    // 跨屏移动(设备像素比变化):格宽就近取整的结果可能不同,重新适配。
+    let dprQuery: MediaQueryList | null = null;
+    const onDprChange = () => {
+      dprQuery?.removeEventListener("change", onDprChange);
+      if (disposed) return;
+      dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      dprQuery.addEventListener("change", onDprChange);
+      try {
+        refit();
+      } catch {
+        /* not laid out yet */
+      }
+    };
+    dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    dprQuery.addEventListener("change", onDprChange);
 
     // 命中计数(2/3)→ 搜索条;该事件仅在传入 decorations 时才会触发。
     search.onDidChangeResults((r) => {
@@ -373,11 +434,13 @@ function WorkspaceTerminalPane({
     let auditTimer: number | undefined;
     // xterm textarea 的 focus 同步（IIFE 内异步挂载，清理在这里）。
     let focusCleanup: (() => void) | null = null;
+    // 悬浮滚动滑块的淡出定时器（IIFE 内登记，清理在这里）。
+    let thumbTimerCleanup: number | undefined;
     // fit 重算列数 → 把新 cols/rows 同步给 PTY（经 registry socket）。
     fitRef.current = {
       fitAndSync: () => {
         try {
-          fit.fit();
+          refit();
           const sock = sockets.get(sessionId);
           if (sock && sock.readyState === WebSocket.OPEN && (term.cols !== cols || term.rows !== rows)) {
             cols = term.cols;
@@ -414,7 +477,7 @@ function WorkspaceTerminalPane({
       }
       if (disposed) return;
       try {
-        fit.fit();
+        refit();
       } catch {
         /* still not laid out */
       }
@@ -626,9 +689,10 @@ function WorkspaceTerminalPane({
           const cw = dims?.cell?.width ?? 9;
           const ch = dims?.cell?.height ?? 20;
           const zoom = rect.width > 0 && host.offsetWidth > 0 ? rect.width / host.offsetWidth : 1;
+          // 网格贴着容器左上角铺开(无内边距),光标位置即列/行号 × 格尺寸。
           cursorBySlot.set(sessionId, {
-            x: 8 + (term.buffer.active.cursorX ?? 0) * cw,
-            y: 4 + (term.buffer.active.cursorY ?? 0) * ch,
+            x: (term.buffer.active.cursorX ?? 0) * cw,
+            y: (term.buffer.active.cursorY ?? 0) * ch,
             h: ch,
             host: { left: rect.left, top: rect.top, w: rect.width, h: rect.height },
             zoom,
@@ -1009,7 +1073,7 @@ function WorkspaceTerminalPane({
             // fit 跟随容器,xterm 网格立即更新;PTY resize 立即发送(网格
             // 与 PTY 的不一致窗口压到最小),settled 后 poke 再补偿一次
             // 全量重绘覆盖破损帧。
-            fit.fit();
+            refit();
             sendResize();
             pokeResizeRef.current();
           } catch {
@@ -1024,11 +1088,10 @@ function WorkspaceTerminalPane({
       // 网格与 PTY 一直按字体加载前的度量运行 → 底部行溢出裁剪、CJK/
       // 表格观感错位。字体就绪后立即重测 + 重适配 + 强制同步 PTY。
       try {
+        // (字形图集作废与重测已由上面的 onFontsLoaded 处理;这里只负责把
+        // 按新度量重算出的行列数同步给 PTY。)
         (document as any).fonts?.ready?.then(() => {
           if (disposed) return;
-          try {
-            (term as any)?._core?._charSizeService?.measure?.();
-          } catch { /* 私有路径缺失则跳过重测 */ }
           fitRef.current?.fitAndSync();
           sendResize(true);
         });
@@ -1041,9 +1104,10 @@ function WorkspaceTerminalPane({
         const el = hostRef.current;
         if (!el || el.clientWidth < 60 || el.clientHeight < 40) return;
         try {
+          tuneCellWidth(term, renderer.canvas);
           const prop = fit.proposeDimensions();
           if (prop && (prop.cols !== term.cols || prop.rows !== term.rows)) {
-            fit.fit();
+            refit();
             sendResize(true);
           } else if (resizePending) {
             sendResize(true);
@@ -1095,6 +1159,34 @@ function WorkspaceTerminalPane({
       // 会把行号钳到最后一行,于是从任意空白位置都能正常起选、拖选、
       // 触发"拖选自动复制"。
       const screenEl = host.querySelector<HTMLElement>(".xterm-screen");
+      // 滚动位置指示:xterm 自己的滚动条不再占位(见 styles.css),滚动时在
+      // 右缘显示一条悬浮滑块,停下后淡出——系统 overlay 滚动条的交互。
+      let thumbTimer = 0;
+      const syncScrollbar = (show: boolean) => {
+        const el = thumbRef.current;
+        if (!el) return;
+        const b = term.buffer.active;
+        const ch = (term as any)?._core?._renderService?.dimensions?.css?.cell?.height ?? 0;
+        const track = ch * term.rows;
+        if (track <= 0 || b.length <= term.rows) {
+          el.style.opacity = "0";
+          return;
+        }
+        if (show) {
+          el.style.opacity = "1";
+          window.clearTimeout(thumbTimer);
+          thumbTimer = window.setTimeout(() => {
+            el.style.opacity = "0";
+          }, 900);
+          thumbTimerCleanup = thumbTimer;
+        } else if (el.style.opacity !== "1") return;
+        const h = Math.max(28, Math.round((track * term.rows) / b.length));
+        const top = Math.round((b.viewportY / (b.length - term.rows)) * (track - h));
+        el.style.height = `${h}px`;
+        el.style.top = `${top}px`;
+      };
+      term.onScroll(() => syncScrollbar(true));
+      term.onRender(() => syncScrollbar(false));
       const onMouseDown = (e: MouseEvent) => {
         if (e.button !== 0 || (e.target as HTMLElement)?.closest?.(".xterm")) return;
         if (!screenEl || !copyOnSelectRef.current) return;
@@ -1161,12 +1253,18 @@ function WorkspaceTerminalPane({
       (window as any).__opennexTermActionCleanup?.();
       window.clearTimeout(histRefreshTimer);
       window.clearInterval(auditTimer);
+      window.clearTimeout(thumbTimerCleanup);
       focusCleanup?.();
+      dprQuery?.removeEventListener("change", onDprChange);
+      fontsApi?.removeEventListener?.("loadingdone", onFontsLoaded);
+      edgeFill.dispose();
+      unguardCanvas();
       unregisterSocket(sessionId);
       ws?.close();
       search.dispose();
       term.dispose();
       termRef.current = null;
+      delete (hostRef.current as any)?._opennexTerm;
     };
   }, [sessionId, workspaceId, command, shell]);
 
@@ -1174,12 +1272,15 @@ function WorkspaceTerminalPane({
     <div
       ref={hostRef}
       data-term-slot={sessionId}
-      className="absolute inset-0 overflow-hidden px-2 py-1"
-      style={{ background: "var(--bg)" }}
+      // 无内边距:网格从容器左上角铺开,贴边(原生终端的做法)。底色用终端
+      // 主题色,首帧(xterm 还没挂上)与不足一格的余量都不会露出界面底色。
+      className="term-host absolute inset-0 overflow-hidden"
+      style={{ background: "var(--term-background, var(--bg))" }}
       onMouseDown={() => {
         focusedSlot.value = sessionId;
       }}
     >
+      <div ref={thumbRef} className="term-scrollbar" />
       {suggest &&
         (() => {
         // 渲染期实时定位（pane 本地坐标系）：
@@ -1200,14 +1301,14 @@ function WorkspaceTerminalPane({
         let left: number;
         let top: number;
         if (followCursor) {
-          left = Math.max(2, Math.min(8 + col * cw, paneW - width - 2));
-          const lineTop = 4 + row * ch;
+          left = Math.max(2, Math.min(col * cw, paneW - width - 2));
+          const lineTop = row * ch;
           top = lineTop + ch + 2;
           if (top + estH > paneH - 2) top = lineTop - estH - 2;
           top = Math.max(2, Math.min(top, Math.max(2, paneH - estH - 2)));
         } else {
           const pos = suggestManual ?? suggestPos;
-          const lineTop = 4 + row * ch;
+          const lineTop = row * ch;
           if (pos) {
             left = Math.max(2, Math.min(pos.x, paneW - width - 2));
             top = Math.max(2, Math.min(pos.y, Math.max(2, paneH - estH - 2)));

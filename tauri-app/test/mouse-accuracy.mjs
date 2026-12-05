@@ -78,11 +78,11 @@ async function runCase(uifs) {
   const g = await page.evaluate(() => {
     const screen = document.querySelector(".xterm-screen");
     const sr = screen.getBoundingClientRect();
-    const rows = document.querySelectorAll(".xterm-rows > div").length;
-    const cols = Number(getComputedStyle(document.querySelector(".xterm-rows > div")).width.match(/([\d.]+)px/)?.[1] ?? 0) || (sr.width / 9);
-    const rowH = sr.height / rows;
-    const colW = sr.width / 80; // 标尺固定 80 列
-    return { sr: { l: sr.left, t: sr.top }, colW, rowH, rows };
+    // 画布渲染器下 DOM 里没有逐行节点:行列数从 pane 的调试句柄读。
+    const term = screen.closest("[data-term-slot]")?._opennexTerm;
+    if (!term) throw new Error("no _opennexTerm handle on the pane");
+    const rows = term.rows, cols = term.cols;
+    return { sr: { l: sr.left, t: sr.top }, colW: sr.width / cols, rowH: sr.height / rows, rows, cols };
   });
   const clickCell = async (col, row) => {
     received.length = 0;
@@ -95,7 +95,7 @@ async function runCase(uifs) {
 
   const r1 = await clickCell(20, 8);   // 无滚动:应报 <0;21;9
   const r2 = await clickCell(55, 20);  // 无滚动:应报 <0;56;21
-  console.log(`[uifs=${uifs}] cellW=${g.colW.toFixed(2)} rowH=${g.rowH.toFixed(2)} rows=${g.rows}`);
+  console.log(`[uifs=${uifs}] cols=${g.cols} rows=${g.rows} cellW=${g.colW.toFixed(2)} rowH=${g.rowH.toFixed(2)}`);
   const ok1 = r1.includes("\x1b[<0;21;9M");
   const ok2 = r2.includes("\x1b[<0;56;21M");
   console.log(`  点击 (20,8): ${JSON.stringify(r1)} ${ok1 ? "PASS" : "FAIL(期望 <0;21;9M)"}`);
