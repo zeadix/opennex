@@ -1,5 +1,5 @@
 // Workspaces and templates own only the terminal dock and terminal paths.
-// The outer view-panel layout is persisted independently in dock/mainLayout.ts.
+// The outer view-panel layout is persisted independently in dock/mainDock.ts.
 
 export interface Workspace {
   id: number;

@@ -5,15 +5,13 @@ import EmptyState from "../components/EmptyState";
 import { invoke } from "../terminal/tauri";
 import { focusedSlot, sendTo } from "../terminal/registry";
 import { addAiTask, getAiTasks, removeAiTask, stopAllTasks, subscribeAiTasks } from "../aiTasks";
+import { useAiChatState, setAiChatState, type AiChatState, type AiMsg, type PendingAction } from "../aiChatState";
 import {
   AI_MODES, DEFAULT_MODEL_LIMIT_KTOKENS, budgetTokens, estimateTokens, fitMessages,
   nextAiMode, parseAiMode, type AiPermissionMode,
 } from "../aiChat";
 
-interface Msg {
-  role: "user" | "assistant" | "system";
-  content: string;
-}
+type Msg = AiMsg;
 
 export interface AiSource {
   id: string;
@@ -97,31 +95,47 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
     saveAiConfig(c);
   };
   const [editing, setEditing] = useState(false);
-  const [messages, setMessages] = useState<Msg[]>([]);
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
   const [inserted, setInserted] = useState(-1);
-  const [agentPlan, setAgentPlan] = useState<string[] | null>(null);
-  const [agentStep, setAgentStep] = useState(0);
-  const [agentLog, setAgentLog] = useState<string[]>([]);
+  // 对话、草稿、计划与待确认队列放在模块级(aiChatState.ts):面板是常驻的
+  // dock 标签页,拖到别的标签组 / 关掉再打开都会重挂载组件,这些状态要活得
+  // 比组件久;请求在途时面板被收起,回复也照样留在这里。
+  const chat = useAiChatState();
+  const { messages, input, busy, agentPlan, agentStep, agentLog, tab, pendingSchedules } = chat;
+  function update<K extends keyof AiChatState>(
+    key: K,
+    value: AiChatState[K] | ((prev: AiChatState[K]) => AiChatState[K]),
+  ): void {
+    setAiChatState((s) => ({
+      [key]: typeof value === "function" ? (value as (p: AiChatState[K]) => AiChatState[K])(s[key]) : value,
+    }));
+  }
+  const setInput = (v: string) => update("input", v);
+  const setMessages = (v: Msg[]) => update("messages", v);
+  const setBusy = (v: boolean) => update("busy", v);
+  const setAgentPlan = (v: string[] | null) => update("agentPlan", v);
+  const setAgentStep = (v: number | ((s: number) => number)) => update("agentStep", v);
+  const setAgentLog = (v: string[] | ((s: string[]) => string[])) => update("agentLog", v);
+  const setPendingSchedules = (v: PendingAction[] | ((s: PendingAction[]) => PendingAction[])) =>
+    update("pendingSchedules", v);
+  const setTab = (v: "chat" | "agent") => update("tab", v);
   const bottomRef = useRef<HTMLDivElement>(null);
   const aiTasks = useSyncExternalStore(subscribeAiTasks, getAiTasks);
 
   // ---- 权限模式（咨询 / 询问 / 自由） ------------------------------------
   // consult: 纯聊天，无任何终端/任务操作；ask: 关键操作需确认；
-  // free: 全部直接执行。Tab 在面板内循环切换。
+  // free: 全部直接执行。Shift+Tab 在面板内循环切换。
   const mode: AiPermissionMode = cfg.permissionMode;
   const setMode = (m: AiPermissionMode) => persistCfg({ ...cfg, permissionMode: m });
   const modeLabel = (m: AiPermissionMode) =>
     m === "consult" ? T.uModeConsult : m === "ask" ? T.uModeAsk : T.uModeFree;
+  // 裸 Tab 不碰:它是键盘焦点移动键——以前在输入框里按 Tab 会把权限模式
+  // 从「询问」切成「自由」(AI 的指令从此不再确认),等于误触解除保险。
   const onTabCycle = (e: KeyboardEvent) => {
-    if (e.key === "Tab") {
+    if (e.key === "Tab" && e.shiftKey) {
       e.preventDefault();
       setMode(nextAiMode(mode));
     }
   };
-  // 询问模式下 @@ACTION 会操作终端的指令（延时/定时）的待确认队列。
-  const [pendingSchedules, setPendingSchedules] = useState<PendingAction[]>([]);
 
   const activeModel = () => cfg.models.find((m) => m.id === cfg.activeModelId) ?? cfg.models[0] ?? null;
   const sourceOf = (m: AiModelRef | null | undefined) =>
@@ -133,13 +147,6 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
   // ---- AI 控制界面：解析回复中的 @@ACTION 指令并按权限模式执行 ----------
   // consult: 全部阻止（仅提示）；ask: 会操作终端的指令（runAt 延时单次、
   // addSchedule 周期）进待确认队列，其余无害指令直接执行；free: 全部直接执行。
-  type PendingAction = {
-    kind: "once" | "repeat";
-    command: string;
-    slot: number | null;
-    everySec?: number;
-    delaySec?: number;
-  };
   const pendingLabel = (p: PendingAction) =>
     p.kind === "once"
       ? `延后 ${p.delaySec ?? 0}s · ${p.command}`
@@ -265,7 +272,6 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
   };
 
   // ---- agent mode -------------------------------------------------------
-  const [tab, setTab] = useState<"chat" | "agent">("chat");
 
   const planGoal = async () => {
     const goal = input.trim();

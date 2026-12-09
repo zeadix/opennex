@@ -120,6 +120,8 @@ function readTerminalTheme() {
 interface StartResult {
   session: string;
   wsPort: number;
+  /** 实际启动的程序名(可执行文件名):终端标签按它校正。 */
+  shell?: string;
 }
 
 /** pane 根进程是否为命令行 shell。以非 shell 程序启动的 pane(根进程本身
@@ -173,7 +175,10 @@ interface TerminalPaneProps {
   onFontSize?: (size: number) => void;
   name?: string;
   /** 标签自动命名:后端报告稳定前台程序名时回调(空名不回调)。 */
+  /** 稳定前台程序名(标签自动命名);空串 = 程序退出、shell 回到前台。 */
   onAutoName?: (slot: number, name: string) => void;
+  /** 会话已建立:`shell` 是后端实际启动的程序名(可执行文件名)。 */
+  onShellStarted?: (slot: number, shell: string) => void;
 }
 
 export default function TerminalPane(props: TerminalPaneProps) {
@@ -196,6 +201,7 @@ function WorkspaceTerminalPane({
   onFontSize,
   name,
   onAutoName,
+  onShellStarted,
 }: TerminalPaneProps) {
   const T = useI18n();
   // Keep long-lived PTY callbacks current without restarting the session.
@@ -243,6 +249,8 @@ function WorkspaceTerminalPane({
   copyOnSelectRef.current = copyOnSelect;
   const onAutoNameRef = useRef(onAutoName);
   onAutoNameRef.current = onAutoName;
+  const onShellStartedRef = useRef(onShellStarted);
+  onShellStartedRef.current = onShellStarted;
   // Latch: a palette/history insert rewrote the input line — auto-match
   // must stay closed until the next REAL keystroke (egui's
   // history_menu_just_closed latch).
@@ -503,6 +511,7 @@ function WorkspaceTerminalPane({
       // Do not kill its session: another mount may already have reattached it.
       // Explicit tab/workspace deletion owns close_session.
       if (disposed) return;
+      if (start.shell) onShellStartedRef.current?.(sessionId, start.shell);
       ws = new WebSocket(`ws://127.0.0.1:${start.wsPort}/ws?session=${start.session}`);
       ws.binaryType = "arraybuffer";
       registerSocket(sessionId, ws);
@@ -565,13 +574,18 @@ function WorkspaceTerminalPane({
       const rootIsShell = !command?.length || isShellCommand(command?.[0] ?? shell ?? "");
       let wasAtPrompt = false;
       let lastFgName = "";
+      let fgNameSynced = false;
       const applyPtyState = (next: { alt?: unknown; fgShell?: unknown; fgName?: unknown }) => {
         pty.known = true;
         pty.alt = next.alt === true;
         pty.fgShell = next.fgShell !== false;
         pty.atPrompt = pty.fgShell && !pty.alt && rootIsShell;
-        // 标签自动命名:后端只在程序稳定 ≥1.5s 后发布名字(空 = shell)。
-        if (typeof next.fgName === "string" && next.fgName && next.fgName !== lastFgName) {
+        // 标签自动命名:后端只在程序稳定 ≥1.5s 后发布名字;空串 = 程序退出、
+        // shell 回到前台(标签改回默认名)。挂载后的第一帧总是同步一次——切换
+        // 工作空间会重建终端,只靠「名字变了」会漏掉挂载时就已经在提示符下的
+        // 终端(它的标签可能还停在早已退出的程序名上)。
+        if (typeof next.fgName === "string" && (next.fgName !== lastFgName || !fgNameSynced)) {
+          fgNameSynced = true;
           lastFgName = next.fgName;
           onAutoNameRef.current?.(sessionId, next.fgName);
         }
@@ -917,6 +931,21 @@ function WorkspaceTerminalPane({
           e.preventDefault();
           doPaste();
           return false;
+        }
+        // 系统终端通行的剪贴板键(非 macOS):Shift+Insert 粘贴、Ctrl+Insert 复制。
+        // 不拦的话 xterm 会把这两个键当普通功能键发给 shell。macOS 的
+        // Cmd+V / Cmd+C 走 WebView 的原生编辑命令,这里不碰。
+        if (!IS_MAC && e.key === "Insert" && !e.altKey) {
+          if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
+            e.preventDefault();
+            doPaste();
+            return false;
+          }
+          if (e.ctrlKey && !e.shiftKey && !e.metaKey) {
+            e.preventDefault();
+            doCopySel();
+            return false;
+          }
         }
         // Alt + 方向键:xterm.js 在非 macOS 平台会把它改写成 Ctrl+方向键
         // (readline 里两者都是「按词移动」的便利映射),但很多 TUI 区分这两个

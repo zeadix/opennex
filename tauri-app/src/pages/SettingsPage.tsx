@@ -7,6 +7,7 @@ import FontSelect, { FontOption } from "../components/FontSelect";
 import { focusedSlot } from "../terminal/registry";
 import type { ShellInfo } from "../shells";
 import { invoke } from "../terminal/tauri";
+import { confirm } from "../confirm";
 import {
   SHORTCUT_GROUPS,
   shortcutLabel,
@@ -293,9 +294,12 @@ export default function SettingsPage({
                     <button
                       className="rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)] hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
                       title={T.uClearHistory}
-                      onClick={() => {
+                      onClick={async () => {
                         const sid = focusedSlot.value;
-                        if (sid) void invoke("clear_history", { sessionId: String(sid) });
+                        if (!sid) return;
+                        // 清空不可恢复:先确认。
+                        if (!(await confirm({ title: T.uClearHistory, message: T.uClearHistoryConfirm }))) return;
+                        void invoke("clear_history", { sessionId: String(sid) });
                       }}
                     >
                       {T.clear}

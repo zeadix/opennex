@@ -2,6 +2,7 @@ import { useI18n } from '../i18n-context';
 import { useState } from "react";
 import { FiCopy, FiEdit2, FiPlus, FiServer, FiTrash2 } from "react-icons/fi";
 import EmptyState from "../components/EmptyState";
+import { confirm } from "../confirm";
 
 export interface SshHost {
   id: number;
@@ -142,8 +143,10 @@ export default function SshPage({
               </button>
               <button className="icon-btn opacity-0 group-hover:opacity-100 hover:!text-[var(--danger)]"
                 title={T.uDelete}
-                onClick={(e) => {
+                onClick={async (e) => {
                   e.stopPropagation();
+                  // 删除主机配置不可恢复:先确认。
+                  if (!(await confirm({ title: T.uDelete, message: T.uDeleteHostConfirm.replace("{name}", () => h.name) }))) return;
                   onHosts(hosts.filter((x) => x.id !== h.id));
                 }}>
                 <FiTrash2 size={14} />

@@ -8,8 +8,29 @@ export const sockets = new Map<number, WebSocket>();
 export const broadcastGroup = new Set<number>();
 export const broadcastEnabled = { value: false };
 
-/** The pane the user last clicked/focused — target for "insert". */
-export const focusedSlot = { value: 0 };
+/** The pane the user last clicked/focused — target for "insert". 常驻的
+ *  工具面板(历史指令等)靠订阅跟随焦点切换。 */
+let focused = 0;
+const focusListeners = new Set<() => void>();
+export const focusedSlot = {
+  get value(): number {
+    return focused;
+  },
+  set value(slot: number) {
+    if (slot === focused) return;
+    focused = slot;
+    focusListeners.forEach((l) => l());
+  },
+};
+export function subscribeFocusedSlot(fn: () => void): () => void {
+  focusListeners.add(fn);
+  return () => {
+    focusListeners.delete(fn);
+  };
+}
+export function getFocusedSlot(): number {
+  return focused;
+}
 
 /** 元素是否为「终端之外的可编辑控件」(AI 输入、搜索框、设置表单、指令
  *  面板的搜索…)。xterm 自己的隐藏输入框不算。两处用它来决定「不要打扰

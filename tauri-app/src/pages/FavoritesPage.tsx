@@ -5,6 +5,7 @@ import EmptyState from "../components/EmptyState";
 import { focusedSlot, sendTo } from "../terminal/registry";
 import { FavFolder, loadFolders, newFolderId, persistFolders } from "../favorites";
 import PromptDialog from "../components/PromptDialog";
+import { confirm } from "../confirm";
 
 /** 收藏指令页：收藏夹（增删改名）+ 每个收藏夹内的指令（增删、点击
  * 插入聚焦终端，不自动执行）。 */
@@ -16,15 +17,6 @@ export default function FavoritesPage() {
   const [prompt, setPrompt] = useState<{ title: string; value?: string; onOk: (v: string) => void } | null>(null);
 
   const save = (next: FavFolder[]) => {
-  const openNewFolder = () =>
-    setPrompt({
-      title: T.uNewFolder,
-      onOk: (v) => {
-        const f: FavFolder = { id: newFolderId(), name: v, items: [] };
-        save([...folders, f]);
-        setActiveId(f.id);
-      },
-    });
     setFolders(next);
     persistFolders(next);
   };
@@ -102,8 +94,14 @@ export default function FavoritesPage() {
               <button
                 className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--danger)]"
                 title={T.uDeleteFolder}
-                onClick={(e) => {
+                onClick={async (e) => {
                   e.stopPropagation();
+                  // 删除收藏夹连同里面的指令一起没了:先确认。
+                  const ok = await confirm({
+                    title: T.uDeleteFolder,
+                    message: T.uDeleteFolderConfirm.replace("{name}", () => f.name).replace("{n}", String(f.items.length)),
+                  });
+                  if (!ok) return;
                   const rest = folders.filter((x) => x.id !== f.id);
                   save(rest);
                   if (activeId === f.id) setActiveId(rest[0]?.id ?? null);

@@ -297,6 +297,33 @@ img, svg { -webkit-user-drag: none; }
   border-radius: 3px 3px 0 0;
 }
 
+/* ── 主 dock:工作区 + 视图菜单的工具面板 ────────────────────────
+   只有工作区一个标签时不显示标签条(窗口里只有终端自己的标签栏);工具面板
+   的标签条是侧栏同一层表面(--bg),下沿一条边框线,和原来的右侧面板头一致。
+   分隔条 = 边框色:面板与终端区之间是一条干净的线,拖它调宽。 */
+.main-dock .flexlayout__layout,
+.main-dock .flexlayout__tabset_content {
+  background: var(--bg);
+}
+.main-dock .flexlayout__tabset_tabbar_outer {
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  min-height: 30px;
+  padding: 2px 4px 0;
+}
+.main-dock .flexlayout__tab_button:hover {
+  background: var(--bg-hover);
+}
+.main-dock .flexlayout__tab_button.flexlayout__tab_selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.main-dock .flexlayout__splitter,
+.main-dock .flexlayout__splitter_drag {
+  background-color: var(--border);
+}
+
 .dialog-input {
   width: 100%;
   background: var(--bg);

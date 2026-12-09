@@ -25,20 +25,20 @@ import QuickSettingsPage from "../pages/QuickSettingsPage";
 import PromptDialog from "../components/PromptDialog";
 import type { Settings } from "../settings";
 import {
-  TERM_TAB_ID,
-  canCloseTerminal, collectModelTermSlots, nextSlot,
+  canCloseTerminal, collectModelTermSlots, defaultTabName, isDefaultTabName, nextSlot, progStem,
 } from "./model";
 import { panelTitles } from "./titles";
 import { invoke } from "../terminal/tauri";
 import { t } from "../i18n";
 import type { ShellInfo } from "../shells";
+import { TERM_TAB_ID, type ToolPanelId } from "./mainDock";
 import type { Lang } from "../i18n";
 import { activityStore, broadcastEnabled, broadcastGroup, focusedSlot } from "../terminal/registry";
 
 export type Page = "terminal" | "ssh" | "history" | "ai" | "settings" | "remote" | "update" | "favorites" | "monitor" | "sysmon" | "quick-settings";
 
 /** 右侧工具面板(一次一个)。 */
-export type ToolPanelId = "quick-settings" | "sysmon" | "ai" | "history" | "favorites" | "ssh";
+export type { ToolPanelId } from "./mainDock";
 
 export default function DockRoot({
   termModel,
@@ -79,8 +79,8 @@ export default function DockRoot({
   navWidth,
   onNavWidth,
   onToggleNav,
-  toolPanel,
-  onCloseToolPanel,
+  mainModel,
+  onMainModelChange,
 }: {
   termModel: Model;
   onModelChange: () => void;
@@ -121,8 +121,9 @@ export default function DockRoot({
   navWidth: number;
   onNavWidth: (w: number) => void;
   onToggleNav: () => void;
-  toolPanel: ToolPanelId | null;
-  onCloseToolPanel: () => void;
+  /** 主 dock(工作区 + 视图菜单的工具面板)。 */
+  mainModel: Model;
+  onMainModelChange: () => void;
 }) {
   const T = t(lang);
   const titles = panelTitles(lang);
@@ -137,19 +138,46 @@ export default function DockRoot({
   // Term-tab context menu state (rename / close).
   const [termTabMenu, setTermTabMenu] = useState<{ x: number; y: number; tabId: string; name: string } | null>(null);
   const [plusMenu, setPlusMenu] = useState<{ x: number; y: number; tabsetId: string } | null>(null);
-  // 标签自动命名:每个 slot 最近一次自动命名的名字;当前标签名等于
-  // 「bash <n>」或上一次的自动名时才允许再次自动改名(用户手动改过的
-  // 名字永久保留)。
+  // 标签自动命名:每个 slot 最近一次自动命名的名字,以及自动命名之前的名字。
+  // 当前标签名是默认名(`<shell> <n>`)或上一次的自动名时才允许再次自动改名
+  // (用户手动改过的名字永久保留)。
   const autoNamesRef = useRef<Record<number, string>>({});
+  const baseNamesRef = useRef<Record<number, string>>({});
+  // progName 为空 = 程序退出、shell 回到前台:标签改回自动命名之前的名字。
   const onAutoName = (slot: number, progName: string) => {
     const id = `term-${slot}`;
     const node = termModel.getNodeById(id) as any;
     if (!node) return;
     const cur = String(node.getName?.() ?? "");
-    const isAuto = /^bash \d+$/.test(cur) || cur === autoNamesRef.current[slot];
+    const lastAuto = autoNamesRef.current[slot];
+    if (!progName) {
+      // 期间用户手动改过名(当前名字不是那次自动名)的,保留用户的。
+      if (cur === lastAuto && baseNamesRef.current[slot]) {
+        termModel.doAction(Actions.renameTab(id, baseNamesRef.current[slot]));
+        onModelChange();
+      }
+      autoNamesRef.current[slot] = "";
+      return;
+    }
+    const isAuto = isDefaultTabName(cur) || cur === lastAuto;
     if (!isAuto || cur === progName) return;
+    // 只在第一次接管时记下原名;之后换程序(top → vim)仍以它为准。
+    if (!baseNamesRef.current[slot] || isDefaultTabName(cur)) baseNamesRef.current[slot] = cur;
     autoNamesRef.current[slot] = progName;
     termModel.doAction(Actions.renameTab(id, progName));
+    onModelChange();
+  };
+  // 会话建立:后端报回实际启动的程序名。标签还是「默认名」时按它校正——新建
+  // 标签时只知道默认 shell 的解析结果(甚至只是按平台猜的),实际启动的才作数
+  // (设置刚改过、旧版本存下的布局、平台猜错……都在这里归位)。
+  const onShellStarted = (slot: number, shell: string) => {
+    const id = `term-${slot}`;
+    const node = termModel.getNodeById(id) as any;
+    if (!node) return;
+    const cur = String(node.getName?.() ?? "");
+    const want = `${shell} ${slot}`;
+    if (!isDefaultTabName(cur) || cur === want) return;
+    termModel.doAction(Actions.renameTab(id, want));
     onModelChange();
   };
   // Broadcast is PER-WORKSPACE: switching (or unmounting) a workspace
@@ -271,7 +299,10 @@ export default function DockRoot({
         {
           type: "tab",
           id: `term-${slot}`,
-          name: host?.name ?? sh?.name ?? (command ? command[0].split(/[\\/]/).pop()! : `bash ${slot}`),
+          name:
+            host?.name ??
+            sh?.name ??
+            (command ? progStem(command[0]) : defaultTabName(slot, defaultShell)),
           component: "termpane",
           enableClose: true,
           enableRenderOnDemand: false,
@@ -284,13 +315,14 @@ export default function DockRoot({
     );
   }
 
-  // ---- 右侧工具面板内容 ----------------------------------------------------
-  const toolPanelContent = (() => {
-    switch (toolPanel) {
+  // ---- 工具面板内容(主 dock 的标签页)---------------------------------------
+  // `active` = 这个标签此刻是否显示着:隐藏在标签组背后的面板不该继续轮询。
+  const toolPanelContent = (id: ToolPanelId, active: boolean) => {
+    switch (id) {
       case "quick-settings":
         return <QuickSettingsPage settings={settings} onSettings={onSettings} lang={lang} />;
       case "sysmon":
-        return <SysmonPage getWsSlots={() => collectModelTermSlots(termModel)} />;
+        return <SysmonPage active={active} getWsSlots={() => collectModelTermSlots(termModel)} />;
       case "ai":
         return (
           <AiPage
@@ -305,7 +337,7 @@ export default function DockRoot({
           />
         );
       case "history":
-        return <HistoryPage />;
+        return <HistoryPage active={active} />;
       case "favorites":
         return <FavoritesPage />;
       case "ssh":
@@ -313,7 +345,19 @@ export default function DockRoot({
       default:
         return null;
     }
-  })();
+  };
+
+  /** 主 dock 的标签页工厂:工作区标签 = 终端区;其余 = 包着 data-toolpanel 的工具面板。 */
+  const mainFactory = (node: any) => {
+    if (node.getComponent() === "term") return termArea;
+    const active = node.getParent?.()?.getSelectedNode?.()?.getId?.() === node.getId?.();
+    const id = String(node.getComponent());
+    return (
+      <div data-toolpanel={id} className="relative h-full min-h-0 min-w-0 overflow-hidden">
+        {toolPanelContent(id as ToolPanelId, active)}
+      </div>
+    );
+  };
 
   // ---- 终端区(每个工作空间自己的 dock model)-----------------------------
   const activeWs = workspaces.find((w: any) => w.id === activeWsId);
@@ -338,6 +382,7 @@ export default function DockRoot({
           copyOnSelect={settings.copyOnSelect}
           onFontSize={onFontSize}
           onAutoName={onAutoName}
+          onShellStarted={onShellStarted}
         />
       );
     }
@@ -568,24 +613,14 @@ export default function DockRoot({
         </div>
       )}
 
-      {/* ── 中:终端 dock 区 ────────────────────────────────────────── */}
-      {termArea}
-
-      {/* ── 右:工具面板(一次一个)────────────────────────────────── */}
-      {toolPanel && (
-        <aside
-          data-toolpanel
-          className="flex min-h-0 w-[360px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg)]"
-        >
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border)] px-3">
-            <span className="text-[15px] font-semibold">{titles[toolPanel] ?? toolPanel}</span>
-            <button className="icon-btn !p-1" title={T.uClose} onClick={onCloseToolPanel}>
-              <FiX size={14} />
-            </button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">{toolPanelContent}</div>
-        </aside>
-      )}
+      {/* ── 主 dock:工作区 + 工具面板 ──────────────────────────────── */}
+      <div className="main-dock relative h-full min-w-0 flex-1 overflow-hidden">
+        <Layout
+          model={mainModel}
+          factory={mainFactory}
+          onModelChange={onMainModelChange}
+        />
+      </div>
 
       {plusMenu &&
         createPortal(

@@ -1,9 +1,9 @@
 import { useI18n } from '../i18n-context';
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { FiClock, FiCopy, FiTrash2 } from "react-icons/fi";
 import EmptyState from "../components/EmptyState";
 import { invoke } from "../terminal/tauri";
-import { focusedSlot } from "../terminal/registry";
+import { getFocusedSlot, subscribeFocusedSlot } from "../terminal/registry";
 import { copyToClipboard } from "../terminal/clipboard";
 
 interface HistEntry {
@@ -13,26 +13,41 @@ interface HistEntry {
 }
 
 /** 历史指令按【终端】隔离:本页展示当前聚焦终端自己的历史。
- *  会话由布局恢复重建(槽位号稳定),历史随终端走;关闭终端即清。 */
-export default function HistoryPage() {
-  // registry 值变化不触发重渲;挂载时取当前聚焦终端即可(页签打开时刻的终端)。
-  const [sessionId] = useState(() => focusedSlot.value ?? 0);
-  return <TerminalHistoryPage key={sessionId} sessionId={sessionId} />;
+ *  会话由布局恢复重建(槽位号稳定),历史随终端走;关闭终端即清。
+ *  面板是常驻的 dock 标签页:跟随聚焦终端切换,显示期间定时刷新(刚执行
+ *  的指令不用重开面板就会出现);`active` 为假(藏在标签组背后)时不请求。 */
+export default function HistoryPage({ active }: { active: boolean }) {
+  const sessionId = useSyncExternalStore(subscribeFocusedSlot, getFocusedSlot);
+  return <TerminalHistoryPage key={sessionId} sessionId={sessionId} active={active} />;
 }
 
-function TerminalHistoryPage({ sessionId }: { sessionId: number }) {
+const REFRESH_MS = 3000;
+
+function TerminalHistoryPage({ sessionId, active }: { sessionId: number; active: boolean }) {
   const T = useI18n();
   const [items, setItems] = useState<HistEntry[]>([]);
   const [copied, setCopied] = useState<number | null>(null);
 
   useEffect(() => {
+    if (!sessionId || !active) return;
     let stale = false;
-    if (!sessionId) return;
-    invoke<HistEntry[]>("get_history", { sessionId: String(sessionId) })
-      .then((list) => { if (!stale) setItems(list); })
-      .catch(() => {});
-    return () => { stale = true; };
-  }, [sessionId]);
+    let timer = 0;
+    const load = () => {
+      invoke<HistEntry[]>("get_history", { sessionId: String(sessionId) })
+        .then((list) => {
+          if (stale) return;
+          // 内容没变就沿用旧数组,不触发无谓的重绘。
+          setItems((prev) => (prev.length === list.length && prev.every((x, i) => x.id === list[i].id && x.hits === list[i].hits) ? prev : list));
+        })
+        .catch(() => {});
+      timer = window.setTimeout(load, REFRESH_MS);
+    };
+    load();
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [sessionId, active]);
 
   const copy = async (e: HistEntry) => {
     await copyToClipboard(e.cmd);

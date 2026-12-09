@@ -82,6 +82,7 @@ export function startFakePtyServer({
         scrollback: seed && !sessions.has(id) ? Buffer.from(SEED) : Buffer.alloc(0),
         alt: false,
         fgShell: true,
+        fgName: "",      // 稳定前台程序名(空 = shell 在前台),与真实后端的帧一致
         sockets: new Set(),
       });
     }
@@ -102,9 +103,16 @@ export function startFakePtyServer({
       type: "ptyState",
       alt: s.alt,
       fgShell: s.fgShell,
+      fgName: s.fgName,
       atPrompt: s.fgShell && !s.alt,
     });
     for (const sock of s.sockets) sock.write(frame(0x1, Buffer.from(json)));
+  };
+  /** 后端「发布了稳定前台程序名」(标签自动命名的数据源);空串 = 回到 shell。 */
+  const setFgName = (s, name) => {
+    if (s.fgName === name) return;
+    s.fgName = name;
+    sendState(s);
   };
   const setState = (s, alt, fgShell) => {
     if (s.alt === alt && s.fgShell === fgShell) return;
@@ -169,6 +177,7 @@ export function startFakePtyServer({
     if (s.alt) send(s, Buffer.from("\x1b[?1049l\x1b[?25h"));
     s.mode = "shell";
     s.line = "";
+    setFgName(s, "");
     send(s, Buffer.from(`\r\n${prompt()}`));
     setState(s, false, true);
   };
@@ -303,6 +312,7 @@ export function startFakePtyServer({
         msgs: (id) => sess(id).msgs,
         line: (id) => sess(id).line,
         mode: (id) => sess(id).mode,
+        fgName: (id, name) => setFgName(sess(id), name),
         scrollbackHead: (id) => sess(id).scrollback.subarray(0, 40).toString("latin1"),
         /** 丢弃会话(下一轮从全新状态开始)。 */
         reset: (id) => {

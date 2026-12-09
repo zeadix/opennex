@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Actions, DockLocation, Model } from "flexlayout-react";
 import DockRoot, { Page } from "./dock/DockRoot";
 import {
+  defaultTabName,
+  progStem,
+  setDefaultShellProgram,
   ensureSelection,
   termModelFrom,
   newTermJson,
@@ -15,7 +18,18 @@ import {
   canCloseTerminal,
 } from "./dock/model";
 import { loadShellState, persistShellState, migrateLegacyLayout, type ShellUiState } from "./dock/shellState";
-import type { ToolPanelId } from "./dock/DockRoot";
+import {
+  TOOL_PANELS,
+  loadMainModel,
+  persistMainModel,
+  renameMainTabs,
+  isToolOpen,
+  openToolPanel,
+  closeToolPanel,
+  closeAllToolPanels,
+  openToolPanels,
+  type ToolPanelId,
+} from "./dock/mainDock";
 import { panelTitles } from "./dock/titles";
 import { I18nProvider } from "./i18n-context";
 import { useTheme } from "./theme/useTheme";
@@ -28,6 +42,7 @@ import { DEFAULT_TERM_FONT } from "./terminal/fontStack";
 import type { ShellInfo } from "./shells";
 import { checkForUpdates, startUpdateCheck, useUpdates } from "./updates";
 import { startAiTaskTicker } from "./aiTasks";
+import { confirm, ConfirmHost } from "./confirm";
 import SshPage, { SshHost, loadHosts, saveHosts } from "./pages/SshPage";
 import RemotePage from "./pages/RemotePage";
 import UpdatePage from "./pages/UpdatePage";
@@ -247,10 +262,8 @@ export default function App() {
   }, [shellUi]);
   const navOpen = shellUi.navOpen;
   const navWidth = shellUi.navWidth;
-  const toolPanel = shellUi.toolPanel as ToolPanelId | null;
   const setNavOpen = (v: boolean) => setShellUi((s) => ({ ...s, navOpen: v }));
   const setNavWidth = (w: number) => setShellUi((s) => ({ ...s, navWidth: w }));
-  const setToolPanel = (p: ToolPanelId | null) => setShellUi((s) => ({ ...s, toolPanel: p }));
   // 窄窗口自动折叠侧栏(<1000px;只折叠,不自动展开)。
   useEffect(() => {
     const onResize = () => {
@@ -266,6 +279,10 @@ export default function App() {
   // ---- terminal path memory ----------------------------------------------
   const termModelRef = useRef(termModel);
   termModelRef.current = termModel;
+  const workspacesRef = useRef(workspaces);
+  workspacesRef.current = workspaces;
+  const activeWsIdRef = useRef(activeWsId);
+  activeWsIdRef.current = activeWsId;
   const cwdRef = useRef<Record<string, string>>({});
   const captureCwdMap = async (): Promise<Record<string, string>> => {
     const slots = collectModelTermSlots(termModelRef.current);
@@ -377,14 +394,23 @@ export default function App() {
     setPage("terminal");
   };
 
-  const deleteWorkspace = (id: number) => {
-    const w = workspaces.find((x) => x.id === id);
-    if (w) {
-      const slots =
-        id === activeWsId ? collectModelTermSlots(termModel) : jsonTermSlots(w.termJson);
-      void closeSessions(slots);
+  const deleteWorkspace = async (id: number) => {
+    const w = workspacesRef.current.find((x) => x.id === id);
+    if (!w) return;
+    const live = id === activeWsIdRef.current;
+    const slots = live ? collectModelTermSlots(termModelRef.current) : jsonTermSlots(w.termJson);
+    // 删除工作空间会关掉它里面的终端(正在跑的程序随之结束)——先确认。
+    if (slots.length > 0) {
+      const L = t(lang);
+      const ok = await confirm({
+        title: L.deleteWorkspace,
+        message: L.cDeleteWsConfirm.replace("{name}", () => w.name).replace("{n}", String(slots.length)),
+      });
+      if (!ok) return;
     }
-    const rest = workspaces.filter((x) => x.id !== id);
+    void closeSessions(slots);
+    // 对话框开着的时候列表可能变了:一律按最新的状态算。
+    const rest = workspacesRef.current.filter((x) => x.id !== id);
     if (rest.length === 0) {
       const nw = makeWorkspace(t(lang).cDefaultWorkspace);
       nw.termJson = newTermJson();
@@ -394,7 +420,7 @@ export default function App() {
       return;
     }
     setWorkspaces(rest);
-    if (activeWsId === id) {
+    if (activeWsIdRef.current === id) {
       const next = rest[0];
       setTermModel(termModelFrom(withCwd(next.termJson, next.cwdMap), nextSlot));
       setActiveWsId(next.id);
@@ -475,35 +501,41 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // ---- main-dock panel toggles (视图 menu) -------------------------------
-  // View-menu panels are DOCK PANES of the main layout — same level as
-  // the nav panel and the workspace area, freely splittable by drag.
-  // The main dock and the terminal dock are separate Models, so these
-  // panels can never be dragged into the terminal area (and terminals
-  // never leave it).
-  const MAIN_PANELS: readonly ToolPanelId[] = ["quick-settings", "sysmon", "ai", "history", "favorites", "ssh"];
-  const panelChecks: Record<string, boolean> = {
-    "quick-settings": toolPanel === "quick-settings",
-    nav: navOpen,
-    term: !toolPanel,
-    sysmon: toolPanel === "sysmon",
-    ai: toolPanel === "ai",
-    history: toolPanel === "history",
-    favorites: toolPanel === "favorites",
-    ssh: toolPanel === "ssh",
+  // ---- 主 dock:工作区 + 视图菜单的工具面板 --------------------------------
+  // 工具面板是主 dock 的标签页:打开后落在工作区右侧的标签组里,可拖分隔条
+  // 调宽,可拖到四边分屏停靠,也可互相并成标签组(见 dock/mainDock.ts)。
+  // 主 dock 与终端 dock 是两个 Model:面板进不了终端区,终端也离不开终端区。
+  // 布局随模型变化持久化;bump 让视图菜单的勾选跟上拖拽带来的开合。
+  const [mainModel] = useState<Model>(() => loadMainModel(lang));
+  const [, bumpMain] = useState(0);
+  const onMainModelChange = () => {
+    persistMainModel(mainModel);
+    bumpMain((v) => v + 1);
   };
+  useEffect(() => {
+    renameMainTabs(mainModel, lang);
+  }, [lang]);
+  const MAIN_PANELS = TOOL_PANELS;
+  const panelChecks: Record<string, boolean> = {
+    nav: navOpen,
+    // 「工作区」的勾选 = 没有任何工具面板占着位置。
+    term: openToolPanels(mainModel).length === 0,
+  };
+  for (const p of TOOL_PANELS) panelChecks[p] = isToolOpen(mainModel, p);
   const togglePanel = (panel: string) => {
     if (panel === "nav") {
       setNavOpen(!navOpen);
       return;
     }
     if (panel === "term") {
-      // 「工作区」开关 = 收起右侧面板,把空间还给终端区。
-      setToolPanel(null);
+      // 「工作区」开关 = 收起全部工具面板,把空间还给终端区。
+      closeAllToolPanels(mainModel);
       return;
     }
-    if (!(MAIN_PANELS as readonly string[]).includes(panel)) return;
-    setToolPanel(toolPanel === panel ? null : (panel as ToolPanelId));
+    if (!(TOOL_PANELS as readonly string[]).includes(panel)) return;
+    const id = panel as ToolPanelId;
+    if (isToolOpen(mainModel, id)) closeToolPanel(mainModel, id);
+    else openToolPanel(mainModel, id, lang);
   };
 
   // ---- global shortcuts (recordable in Settings; dispatched here) -------
@@ -568,9 +600,11 @@ export default function App() {
         window.dispatchEvent(new CustomEvent("opennex-focus-terminal"));
         return true;
       },
-      // 工具面板(开着才有)
+      // 工具面板(开着且此刻显示着的那个;和别的面板并成标签组时只有一个可见)
       () => {
-        const el = document.querySelector<HTMLElement>("[data-toolpanel]");
+        const el = [...document.querySelectorAll<HTMLElement>("[data-toolpanel]")].find(
+          (n) => n.getClientRects().length > 0 && getComputedStyle(n).visibility !== "hidden",
+        );
         if (!el) return false;
         (el.querySelector<HTMLElement>("input, textarea, select, button, [tabindex]") ?? el).focus();
         return true;
@@ -846,6 +880,20 @@ export default function App() {
   const effDefaultShell = shells.some((s) => s.program === settings.shell)
     ? settings.shell
     : null;
+  // 解析后的默认 shell(后端的规则:设置 → $SHELL → 回退):新终端的标签名和
+  // 「默认 Shell」菜单都用它。设置变了就重新问一次。
+  const [resolvedShell, setResolvedShell] = useState("");
+  useEffect(() => {
+    let alive = true;
+    import("@tauri-apps/api/core")
+      .then((m) => m.invoke<string>("default_shell", { shell: effDefaultShell ?? "" }))
+      .then((sh) => alive && setResolvedShell(sh || ""))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [effDefaultShell]);
+  useEffect(() => setDefaultShellProgram(resolvedShell), [resolvedShell]);
 
   // 全局背景图片：图层 + 半透明面板。主题切换/编辑器预览后需重新应用。
   const bgCfg = settings.bgImageData
@@ -880,7 +928,7 @@ export default function App() {
         {
           type: "tab",
           id: `term-${slot}`,
-          name: command?.[0]?.split("/").pop() ?? `bash ${slot}`,
+          name: command?.[0] ? progStem(command[0]) : defaultTabName(slot, resolvedShell),
           component: "termpane",
           enableClose: true,
           enableRenderOnDemand: false,
@@ -1027,7 +1075,7 @@ export default function App() {
       onAddTerminal={() => addTerminal()}
       onAddTerminalWith={(sh) => addTerminal([sh.program, ...sh.args])}
       shells={shells}
-      defaultShell={settings.shell || shells[0]?.program || ""}
+      defaultShell={resolvedShell}
       workspaces={workspaces}
       activeWsId={activeWsId}
       uiSnapshot={() => ({
@@ -1062,10 +1110,11 @@ export default function App() {
       navWidth={navWidth}
       onNavWidth={setNavWidth}
       onToggleNav={() => setNavOpen(!navOpen)}
-      toolPanel={toolPanel}
-      onCloseToolPanel={() => setToolPanel(null)}
+      mainModel={mainModel}
+      onMainModelChange={onMainModelChange}
     />
       </div>
+      <ConfirmHost />
       {historyOverlay && <HistoryOverlay sessionId={focusedSlot.value ?? 0} onClose={() => setHistoryOverlay(false)} />}
       {commandPaletteOpen && (
         <CommandPalette

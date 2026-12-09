@@ -1,0 +1,15 @@
+import { webkit } from "playwright";
+const b = await webkit.launch({ headless: true });
+const page = await (await b.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+await page.goto("http://localhost:4321/zh/", { waitUntil: "load" });
+await page.waitForTimeout(6000);
+const frame = page.locator(".shot-frame").first();
+await frame.scrollIntoViewIfNeeded();
+await frame.hover();
+await page.waitForTimeout(800);
+await page.locator(".heroCar-nav.next").click();
+await page.waitForTimeout(600);
+await page.screenshot({ path: "/tmp/home-carousel.png" });
+const label = await page.locator(".heroCar-label").textContent();
+console.log("after next click, label:", label);
+await b.close();

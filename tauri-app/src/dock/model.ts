@@ -12,6 +12,37 @@ export const MAIN_TABSET_ID = "mainset";
 export const TERM_TABSET_ID = "termset";
 export const TERM_TAB_ID = "tab-term";
 
+/** 可执行文件名:去目录、去扩展名、小写(`/bin/zsh` → zsh,`C:\\Windows\\...\\pwsh.exe` → pwsh)。 */
+export function progStem(program: string): string {
+  const base = program.split(/[\\/]/).pop() ?? program;
+  return base.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
+}
+
+/** 新建默认终端时实际会启动的 shell 程序。由 App 在后端解析结果到达后写入;
+ *  未知时按平台猜(后端的回退规则:Windows 是 cmd,macOS 是 zsh,其余 bash)。 */
+let defaultShellProgram = "";
+export function setDefaultShellProgram(program: string) {
+  defaultShellProgram = program || "";
+}
+
+function platformShellStem(): string {
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  return /Windows/i.test(ua) ? "cmd" : /Macintosh|Mac OS X/i.test(ua) ? "zsh" : "bash";
+}
+
+/** 默认终端的标签名:`<shell 名> <序号>`(bash 3 / zsh 1 / pwsh 2……)。 */
+export function defaultTabName(slot: number, program = defaultShellProgram): string {
+  return `${program ? progStem(program) : platformShellStem()} ${slot}`;
+}
+
+/** 是不是「默认标签名」——没被自动命名、也没被用户改过的终端标签。自动命名
+ *  只接手这类标签;用户改过名的永久保留。 */
+export function isDefaultTabName(name: string): boolean {
+  return /^(bash|zsh|sh|dash|ash|fish|csh|tcsh|ksh|nu|cmd|powershell|pwsh|wsl|elvish|xonsh|yash|git-bash) \d+$/.test(
+    name,
+  );
+}
+
 export const PAGE_TAB_ID: Record<string, string> = {
   terminal: TERM_TAB_ID,
   ssh: "tab-ssh",
@@ -90,7 +121,7 @@ function termDefaultJson(slot: number): any {
             {
               type: "tab",
               id: `term-${slot}`,
-              name: `bash ${slot}`,
+              name: defaultTabName(slot),
               component: "termpane",
               enableClose: true,
               enableRenderOnDemand: false,
@@ -124,7 +155,7 @@ function prepareTermJson(json: any | undefined, fallbackSlot: () => number): any
       set.children.push({
         type: "tab",
         id: `term-${slot}`,
-        name: `bash ${slot}`,
+        name: defaultTabName(slot),
         component: "termpane",
         enableClose: true,
         enableRenderOnDemand: false,
@@ -400,7 +431,7 @@ export function renumberTermJson(json: any): { json: any; max: number } {
       const slot = nextSlot();
       n.id = `term-${slot}`;
       if (n.config) n.config.slot = slot;
-      n.name = `bash ${slot}`;
+      n.name = defaultTabName(slot);
       max = Math.max(max, slot);
     }
     if (n.children) walk(n.children);
