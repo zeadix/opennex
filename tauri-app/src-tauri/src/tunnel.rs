@@ -235,8 +235,8 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
                 }
             }
         }
-        let child = Command::new(&bin)
-            .arg("tunnel")
+        let mut cmd = Command::new(&bin);
+        cmd.arg("tunnel")
             .arg("--url")
             .arg(format!("http://127.0.0.1:{}", crate::ws_port_value()))
             // QUIC (UDP 7844) is routinely blocked by firewalls/carriers —
@@ -246,8 +246,10 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
             .arg("http2")
             .arg("--no-autoupdate")
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+            .stderr(Stdio::piped());
+        // cloudflared 是控制台程序:GUI 进程直接起它会弹出一个一直挂着的黑色窗口。
+        crate::platform::hide_console_window(&mut cmd);
+        let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {

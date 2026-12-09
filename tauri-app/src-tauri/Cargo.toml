@@ -25,7 +25,19 @@ tower = { version = "0.5", features = ["util"] }
 uuid = { version = "1", features = ["v4"] }
 ureq = { version = "2", features = ["json"] }
 sysinfo = "0.33"
+libc = "0.2"
 tauri-plugin-clipboard-manager = "2.5.0"
+
+# 仅 Windows:进程表快照,用来判断 cmd / PowerShell 里有没有子进程在前台
+[target.'cfg(windows)'.dependencies]
+# 进程表快照(ToolHelp)+ 控制台成员查询(Console / Pipes)+ 句柄与等待(Threading)
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Console",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
 
 # 仅测试用(两者本就是依赖图里的传递依赖,不引入新 crate)
 [dev-dependencies]

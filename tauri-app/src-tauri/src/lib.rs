@@ -6,6 +6,8 @@
 //! parsing here, minimal latency, no per-cell serialization.
 
 mod activity;
+mod platform;
+mod resources;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
@@ -34,12 +36,14 @@ static SYS: StdOnceLock<Mutex<sysinfo::System>> = StdOnceLock::new();
 pub struct PtyState {
     /// 备用屏幕(全屏 TUI:opencode / vim / htop…)是否激活
     pub alt_screen: bool,
-    /// shell 自身是否在前台进程组(= 用户正对着 shell 提示符)。
-    /// 有任何子进程占着前台(无论是否切屏:python REPL、claude 等)即为
-    /// false。无法判定前台进程组的平台(Windows)恒为 true。
+    /// shell 自身是否在前台(= 用户正对着 shell 提示符)。有任何子进程占着
+    /// 前台(无论是否切屏:python REPL、claude 等)即为 false。Unix 问内核的
+    /// 前台进程组;Windows 先看进程树、再由辅助进程确认该进程挂在 shell 的
+    /// 控制台上(见 platform.rs「Windows:前台程序」)。WSL 的 Linux 侧进程
+    /// 不可见,恒为 true。
     pub shell_foreground: bool,
     /// 稳定前台程序名(标签自动命名用)。空串 = shell 在前台 / 程序尚
-    /// 不够稳定(见 spawn_fg_poller 的 1.5s 窗口) / 平台不支持。
+    /// 不够稳定(见 spawn_fg_poller 的 1.5s 窗口)。
     #[serde(default)]
     pub fg_name: String,
 }
@@ -214,10 +218,8 @@ impl AltScreenScanner {
                     return self.csi_switch(b);
                 }
                 0x1b => self.state = Escape,
-                0x20..=0x3f => {
-                    if self.csi.len() < 64 {
-                        self.csi.push(b);
-                    }
+                0x20..=0x3f if self.csi.len() < 64 => {
+                    self.csi.push(b);
                 }
                 // C0 控制字符在序列内执行,不打断序列
                 _ => {}
@@ -391,7 +393,8 @@ struct HistoryStore {
 }
 
 /// 新终端历史的默认容量;设置里改容量 → 应用到全局默认与全部现有终端。
-static HISTORY_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(HISTORY_CAP_DEFAULT);
+static HISTORY_CAP: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(HISTORY_CAP_DEFAULT);
 fn history_cap() -> usize {
     HISTORY_CAP.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -405,7 +408,9 @@ static PERSIST_SERIAL: Mutex<()> = Mutex::new(());
 /// 【在后台线程执行】——序列化+写盘曾在输入回车路径上同步执行,
 /// 磁盘繁忙时每次回车加重数十毫秒延迟。调用方只付一次快照 clone。
 fn persist_history_snapshot(store: &HistoryStore) {
-    let Some(path) = HISTORY_PATH.get() else { return };
+    let Some(path) = HISTORY_PATH.get() else {
+        return;
+    };
     let snapshot = store.clone();
     let path = path.clone();
     std::thread::spawn(move || {
@@ -421,7 +426,9 @@ fn persist_history_snapshot(store: &HistoryStore) {
 
 /// 退出前的同步落盘(兜底最后几条,避免后台线程被退出打断)。
 fn persist_history_now() {
-    let Some(path) = HISTORY_PATH.get() else { return };
+    let Some(path) = HISTORY_PATH.get() else {
+        return;
+    };
     let json = {
         let store = history().lock().unwrap();
         match serde_json::to_string(&*store) {
@@ -431,14 +438,18 @@ fn persist_history_now() {
     };
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+        let _ = std::fs::rename(&tmp, path);
     }
 }
 
 /// 启动时恢复历史指令(setup 调用一次)。
 fn load_history_from_disk() {
-    let Some(path) = HISTORY_PATH.get() else { return };
-    let Ok(raw) = std::fs::read_to_string(path) else { return };
+    let Some(path) = HISTORY_PATH.get() else {
+        return;
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
     if let Ok(mut store) = serde_json::from_str::<HistoryStore>(&raw) {
         for h in store.sessions.values_mut() {
             h.cap = h.cap.clamp(10, 10_000);
@@ -565,6 +576,7 @@ fn record_line(session_id: &str, line: String) {
     history().lock().unwrap().record(session_id, line);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_pty(
     session_id: String,
     workspace_id: u64,
@@ -585,52 +597,39 @@ fn spawn_pty(
             pixel_height: 0,
         })
         .map_err(|e| format!("openpty: {e}"))?;
-    // Cross-platform default shell: $SHELL on Unix; cmd on Windows
-    // (Windows 用户的默认预期是命令提示符,且 GUI 启动时 $SHELL 未设,
-    // 若从 git-bash 会话启动则 $SHELL 会指向 bash——Windows 上一律
-    // 忽略 $SHELL,避免误选)。
-    #[cfg(windows)]
-    const FALLBACK_SHELL: &str = "cmd.exe";
-    #[cfg(not(windows))]
-    const FALLBACK_SHELL: &str = "/bin/bash";
-    #[cfg(windows)]
-    let default_shell = shell
-        .clone()
-        .filter(|sh| !sh.is_empty())
-        .unwrap_or_else(|| FALLBACK_SHELL.into());
-    #[cfg(not(windows))]
-    let default_shell = shell
-        .clone()
-        .filter(|sh| !sh.is_empty())
-        .or_else(|| std::env::var("SHELL").ok())
-        .filter(|sh| !sh.is_empty())
-        .unwrap_or_else(|| FALLBACK_SHELL.into());
+    // 默认 shell 的解析规则只此一处(见 platform::resolve_default_shell)。
+    let default_shell = platform::resolve_default_shell(shell.as_deref());
     let mut cmd = match &command {
         Some(args) if !args.is_empty() => CommandBuilder::new(&args[0]),
-        _ => CommandBuilder::new(default_shell),
+        _ => CommandBuilder::new(&default_shell),
     };
     if let Some(args) = &command {
         for a in args.iter().skip(1) {
             cmd.arg(a);
         }
     } else {
-        // Login shell flag is a Unix convention.
-        #[cfg(not(windows))]
-        cmd.arg("-l");
+        // 登录 shell 参数是 Unix 的惯例——但只给认得它的 shell(bash/zsh/fish…
+        // 都收 -l;elvish、PowerShell 不认,带了就直接退出)。
+        for a in platform::shell_args(&default_shell) {
+            cmd.arg(a);
+        }
     }
     // Restored per-terminal working directory (workspace path memory);
-    // silently fall back to HOME when the dir no longer exists.
-    if let Some(dir) = cwd.as_deref() {
-        if std::path::Path::new(dir).is_dir() {
-            cmd.cwd(dir);
-        } else {
-            cmd.cwd(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-        }
-    } else {
-        cmd.cwd(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-    }
+    // silently fall back to the user's home directory when the dir no longer
+    // exists. (Windows 的 GUI 进程里没有 HOME:以前会落到盘符根目录。)
+    let home = platform::home_dir();
+    let start_dir = match cwd.as_deref() {
+        Some(dir) if std::path::Path::new(dir).is_dir() => std::path::PathBuf::from(dir),
+        _ => home,
+    };
+    cmd.cwd(start_dir);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    // 从 Dock / 启动器启动时环境里没有 LANG:给终端补一个 UTF-8 区域设置,
+    // 否则 zsh 不按多字节处理输入(中文输入、退格都出问题)。
+    if let Some(lang) = platform::default_lang() {
+        cmd.env("LANG", lang);
+    }
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -700,29 +699,94 @@ fn spawn_pty(
     Ok(())
 }
 
-/// Unix:shell 自身是否在前台进程组。shell 是会话首进程(pgid == pid),
-/// `tcgetpgrp(pty) == pid` ⇔ 没有任何子进程占着前台 ⇔ 用户正对着提示符。
-/// 取不到(进程已退出 / tty 已释放)时返回 None,调用方保持原值。
-#[cfg(unix)]
-fn shell_in_foreground(session: &PtySession) -> Option<bool> {
-    let master = session.master.lock().unwrap();
-    master.process_group_leader().map(|pg| pg as u32 == session.pid)
+/// 一次前台探测的结果。`shell_fg` / `leader` 为 None = 取不到,调用方保持原值。
+struct FgProbe {
+    shell_fg: Option<bool>,
+    /// 前台进程的 pid(等于 shell 自己 = 提示符下)。
+    leader: Option<u32>,
+    /// 前台进程名(平台已经顺手拿到时;否则调用方用 process_name 去查)。
+    name: Option<String>,
 }
 
-/// 前台进程组轮询(Unix):每 100ms 问一次内核「谁在前台」,变化即推送。
-/// 前台切换发生在 shell 内部,没有事件可订阅;每个会话每次只是一次
-/// 廉价 syscall。它让「不切备用屏幕的子程序」(python / node REPL、
-/// claude 之类内联 TUI)也能被识别——这类程序不会发 1049 序列。
+/// Unix:shell 自身是否在前台进程组。shell 是会话首进程(pgid == pid),
+/// `tcgetpgrp(pty) == pid` ⇔ 没有任何子进程占着前台 ⇔ 用户正对着提示符。
+#[cfg(unix)]
+fn probe_foreground(session: &PtySession) -> FgProbe {
+    let master = session.master.lock().unwrap_or_else(|e| e.into_inner());
+    match master.process_group_leader() {
+        Some(pg) => FgProbe {
+            shell_fg: Some(pg as u32 == session.pid),
+            leader: Some(pg as u32),
+            name: None,
+        },
+        None => FgProbe {
+            shell_fg: None,
+            leader: None,
+            name: None,
+        },
+    }
+}
+
+/// shell 自己是否在前台(测试用;即 probe_foreground 的 shell_fg)。
+#[cfg(all(unix, test))]
+fn shell_in_foreground(session: &PtySession) -> Option<bool> {
+    probe_foreground(session).shell_fg
+}
+
+/// Windows:进程树筛出候选,再让辅助进程确认候选是否真的挂在 shell 的
+/// 控制台上(两步的理由见 platform.rs「Windows:前台程序」)。
+#[cfg(windows)]
+fn probe_foreground(
+    session: &PtySession,
+    tree: &platform::ProcTree,
+    prober: &mut platform::ConsoleProber,
+) -> FgProbe {
+    let unknown = || FgProbe {
+        shell_fg: None,
+        leader: None,
+        name: None,
+    };
+    match platform::fg_step(tree, session.pid) {
+        platform::FgStep::Unknown => unknown(),
+        platform::FgStep::Prompt => FgProbe {
+            shell_fg: Some(true),
+            leader: Some(session.pid),
+            name: None,
+        },
+        platform::FgStep::NeedConsole(cands) => match prober.console_members(session.pid) {
+            None => unknown(),
+            Some(members) => {
+                let (fg, leader, name) = platform::fg_after_console(session.pid, &cands, &members);
+                FgProbe {
+                    shell_fg: Some(fg),
+                    leader: Some(leader),
+                    name: Some(name),
+                }
+            }
+        },
+    }
+}
+
+/// 前台轮询:定时问一次「谁在前台」,变化即推送。Unix 每 100ms 一次廉价的
+/// tcgetpgrp 系统调用;Windows 每 200ms 拍一次进程表快照(所有会话共用),
+/// 有候选进程时再问一次辅助进程。
+/// 它让「不切备用屏幕的子程序」(python / node REPL、claude 之类内联 TUI)
+/// 也能被识别——这类程序不会发 1049 序列。
 ///
 /// 同时维护「稳定前台程序名」(标签自动命名):同一程序在前台持续 ≥1.5s
-/// 才发布其 comm 名——`ls` / `git status` 这类瞬时命令不再让标签名闪烁;
+/// 才发布其程序名——`ls` / `git status` 这类瞬时命令不再让标签名闪烁;
 /// shell 回到前台立即清空(恢复目录名/用户改过的名字)。已发布的程序
 /// (如长期运行的 vim)保持名字,不因循环重复发布。
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn spawn_fg_poller(sessions: Arc<SessionMap>) {
-    use std::collections::HashMap;
     use std::time::{Duration, Instant};
     const STABLE_WINDOW: Duration = Duration::from_millis(1500);
+    // 探测间隔。Windows 每次要拍进程表快照,放宽一倍——状态变化本身不急
+    // (程序名要稳定 1.5s 才发布)。
+    #[cfg(unix)]
+    const TICK: Duration = Duration::from_millis(100);
+    #[cfg(windows)]
+    const TICK: Duration = Duration::from_millis(200);
     struct Track {
         pid: u32,
         since: Instant,
@@ -732,24 +796,37 @@ fn spawn_fg_poller(sessions: Arc<SessionMap>) {
         let mut tracks: HashMap<u32, Track> = HashMap::new();
         // session_id → 已发布(程序 pid, 名字);名字空 = shell 在前台
         let mut published: HashMap<u32, (u32, String)> = HashMap::new();
+        // Windows:问控制台的辅助进程,按需启动、全程复用。
+        #[cfg(windows)]
+        let mut prober = platform::ConsoleProber::new();
         loop {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(TICK);
             let live: Vec<Arc<PtySession>> = {
-                let inner = sessions.inner.lock().unwrap();
+                let inner = sessions.inner.lock().unwrap_or_else(|e| e.into_inner());
                 inner.values().cloned().collect()
+            };
+            // Windows:没有会话时不必拍进程表。
+            #[cfg(windows)]
+            let tree = if live.is_empty() {
+                platform::ProcTree::default()
+            } else {
+                platform::children_by_parent()
             };
             let live_ids: Vec<u32> = live.iter().map(|s| s.pid).collect();
             for session in live {
                 let sid = session.pid;
-                if let Some(fg) = shell_in_foreground(&session) {
+                #[cfg(unix)]
+                let probe = probe_foreground(&session);
+                #[cfg(windows)]
+                let probe = probe_foreground(&session, &tree, &mut prober);
+                if let Some(fg) = probe.shell_fg {
                     session.flags.set_shell_fg(fg);
                 }
-                let leader = fg_leader_pid(&session);
-                match leader {
+                match probe.leader {
                     // shell 自己占前台(或取不到):清掉程序名
                     Some(pid) if pid == sid => {
                         tracks.remove(&sid);
-                        if published.get(&sid).map_or(false, |(_, n)| !n.is_empty()) {
+                        if published.get(&sid).is_some_and(|(_, n)| !n.is_empty()) {
                             published.insert(sid, (sid, String::new()));
                             session.flags.set_fg_name(String::new());
                         }
@@ -759,11 +836,12 @@ fn spawn_fg_poller(sessions: Arc<SessionMap>) {
                         match tracks.get(&sid) {
                             Some(t) if t.pid == pid => {
                                 let stable = now.duration_since(t.since) >= STABLE_WINDOW;
-                                let is_new = published
-                                    .get(&sid)
-                                    .map_or(true, |(ppid, _)| *ppid != pid);
+                                let is_new =
+                                    published.get(&sid).is_none_or(|(ppid, _)| *ppid != pid);
                                 if stable && is_new {
-                                    if let Some(name) = fg_program_name(pid) {
+                                    let name =
+                                        probe.name.clone().or_else(|| platform::process_name(pid));
+                                    if let Some(name) = name {
                                         published.insert(sid, (pid, name.clone()));
                                         session.flags.set_fg_name(name);
                                     }
@@ -785,28 +863,6 @@ fn spawn_fg_poller(sessions: Arc<SessionMap>) {
             published.retain(|sid, _| live_ids.contains(sid));
         }
     });
-}
-
-/// 前台进程组 leader 的 pid(无 tty 控制权时 None)。
-#[cfg(unix)]
-fn fg_leader_pid(session: &PtySession) -> Option<u32> {
-    let master = session.master.lock().unwrap();
-    master.process_group_leader().map(|pg| pg as u32)
-}
-
-/// 前台程序的显示名:Linux 直接读 /proc/<pid>/comm(无额外进程);
-/// 其他平台暂不支持(返回 None,前端保持现有标签名)。
-#[cfg(target_os = "linux")]
-fn fg_program_name(pid: u32) -> Option<String> {
-    std::fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn fg_program_name(_pid: u32) -> Option<String> {
-    None
 }
 
 /// Blocking PTY -> broadcast pump, run once per session on a worker
@@ -856,12 +912,20 @@ fn pump_reader(
     // 等待 waiter 写入退出状态(最多 500ms),把真实退出码带给前端
     let mut waited = 0;
     loop {
-        if waited >= 500 { break; }
-        if exit_status.lock().unwrap().is_some() { break; }
+        if waited >= 500 {
+            break;
+        }
+        if exit_status.lock().unwrap().is_some() {
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_millis(50));
         waited += 50;
     }
-    let status = exit_status.lock().unwrap().clone().unwrap_or_else(|| "closed".into());
+    let status = exit_status
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| "closed".into());
     let sentinel = format!("\x1b]777;session-exit;{}\x07", status);
     let _ = bcast.send(sentinel.into_bytes());
 }
@@ -1122,20 +1186,24 @@ async fn spawn_ws_server(sessions: Arc<SessionMap>) {
         tokio::spawn(async move {
             use hyper_util::rt::TokioIo;
             let io = TokioIo::new(tcp);
-            let svc = hyper::service::service_fn(move |mut req: hyper::http::Request<hyper::body::Incoming>| {
-                let app = app.clone();
-                async move {
-                    // 手动 serve 时不自动注入 ConnectInfo——按 axum 的
-                    // 连接信息扩展键补上(WebSocketUpgrade 依赖它)
-                    req.extensions_mut().insert(axum::extract::ConnectInfo(remote_addr));
-                    let (parts, body) = req.into_parts();
-                    let req = axum::extract::Request::from_parts(parts, axum::body::Body::new(body));
-                    app.clone()
-                        .oneshot(req)
-                        .await
-                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
-                }
-            });
+            let svc = hyper::service::service_fn(
+                move |mut req: hyper::http::Request<hyper::body::Incoming>| {
+                    let app = app.clone();
+                    async move {
+                        // 手动 serve 时不自动注入 ConnectInfo——按 axum 的
+                        // 连接信息扩展键补上(WebSocketUpgrade 依赖它)
+                        req.extensions_mut()
+                            .insert(axum::extract::ConnectInfo(remote_addr));
+                        let (parts, body) = req.into_parts();
+                        let req =
+                            axum::extract::Request::from_parts(parts, axum::body::Body::new(body));
+                        app.clone()
+                            .oneshot(req)
+                            .await
+                            .map_err(std::io::Error::other)
+                    }
+                },
+            );
             if let Err(e) = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                 .serve_connection_with_upgrades(io, svc)
                 .await
@@ -1144,7 +1212,6 @@ async fn spawn_ws_server(sessions: Arc<SessionMap>) {
             }
         });
     }
-
 }
 
 /// Block briefly until the WS server thread has bound its port (a
@@ -1160,9 +1227,42 @@ fn wait_ws_port() -> u16 {
     WS_PORT.get().copied().unwrap_or(0)
 }
 
+/// 起一个终端(或在会话已存在时直接接回去)。开 PTY、fork 子进程、必要时等
+/// WS 端口就绪都是阻塞操作——放到阻塞线程池,不占 UI 线程。
 #[tauri::command]
-fn start_terminal(
-    state: tauri::State<AppState>,
+#[allow(clippy::too_many_arguments)]
+async fn start_terminal(
+    state: tauri::State<'_, AppState>,
+    cols: u16,
+    rows: u16,
+    command: Option<Vec<String>>,
+    shell: Option<String>,
+    name: Option<String>,
+    session_id: Option<String>,
+    cwd: Option<String>,
+    workspace_id: u64,
+) -> Result<serde_json::Value, String> {
+    let sessions = state.sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        start_terminal_blocking(
+            &sessions,
+            cols,
+            rows,
+            command,
+            shell,
+            name,
+            session_id,
+            cwd,
+            workspace_id,
+        )
+    })
+    .await
+    .map_err(|e| format!("task failed: {e}"))?
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_terminal_blocking(
+    sessions: &Arc<SessionMap>,
     cols: u16,
     rows: u16,
     command: Option<Vec<String>>,
@@ -1179,7 +1279,16 @@ fn start_terminal(
     // WS port; the socket replays scrollback into the fresh xterm.
     // Ownership is verified so a stale config can never reattach a
     // terminal into (and record history under) the wrong workspace.
-    if let Some(existing) = state.sessions.get(&session_id) {
+    // 真正启动的程序(可执行文件名)报回前端:终端标签名要反映实际启动的 shell,
+    // 而前端新建标签时只知道「默认 shell」的解析结果,甚至只是按平台猜的。
+    let shell_stem = platform::file_stem(
+        command
+            .as_ref()
+            .and_then(|c| c.first())
+            .map(String::as_str)
+            .unwrap_or(&platform::resolve_default_shell(shell.as_deref())),
+    );
+    if let Some(existing) = sessions.get(&session_id) {
         if existing.workspace_id != workspace_id {
             return Err(format!(
                 "session {session_id} belongs to workspace {}, not {workspace_id}",
@@ -1187,13 +1296,15 @@ fn start_terminal(
             ));
         }
         let ws_port = wait_ws_port();
-        return Ok(json!({ "session": session_id, "wsPort": ws_port, "name": display_name }));
+        return Ok(
+            json!({ "session": session_id, "wsPort": ws_port, "name": display_name, "shell": shell_stem }),
+        );
     }
     spawn_pty(
         session_id.clone(),
         workspace_id,
         display_name.clone(),
-        state.sessions.clone(),
+        sessions.clone(),
         cols,
         rows,
         command,
@@ -1201,7 +1312,9 @@ fn start_terminal(
         cwd,
     )?;
     let ws_port = wait_ws_port();
-    Ok(json!({ "session": session_id, "wsPort": ws_port, "name": display_name }))
+    Ok(
+        json!({ "session": session_id, "wsPort": ws_port, "name": display_name, "shell": shell_stem }),
+    )
 }
 
 /// Explicitly end a session (its terminal tab was closed). Detached
@@ -1221,69 +1334,38 @@ fn close_session(state: tauri::State<AppState>, session_id: String) -> Result<()
 /// The session shell's current working directory (/proc pid cwd) —
 /// feeds the workspace path memory (per-terminal cwd restore).
 #[tauri::command]
-fn session_cwd(state: tauri::State<AppState>, session_id: String) -> Option<String> {
-    let s = state.sessions.get(&session_id)?;
-    let cwd = std::fs::read_link(format!("/proc/{}/cwd", s.pid)).ok()?;
-    Some(cwd.to_string_lossy().into_owned())
+async fn session_cwd(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    let sessions = state.sessions.clone();
+    // 每个终端每 3 秒问一次:读别的进程的目录是阻塞的系统调用,别放在 UI 线程。
+    tauri::async_runtime::spawn_blocking(move || {
+        sessions
+            .get(&session_id)
+            .and_then(|s| platform::process_cwd(s.pid))
+    })
+    .await
+    .map_err(|e| format!("task failed: {e}"))
 }
 
-/// Locally installed font families (fontconfig) — feeds the WYSIWYG
-/// font pickers so users can pick ANY font on this machine.
+/// Locally installed font families — feeds the WYSIWYG font pickers.
+/// Linux 走 fontconfig,macOS / Windows 扫字体目录(见 platform::list_fonts);
+/// 可能要读几百个文件,放在阻塞线程池里。
 #[tauri::command]
-fn list_fonts() -> Vec<String> {
-    let Ok(out) = std::process::Command::new("fc-list")
-        .args([":", "family"])
-        .output()
-    else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .flat_map(|l| l.split(','))
-        .map(|f| f.trim().to_string())
-        .filter(|f| !f.is_empty())
-        .collect();
-    names.sort_by_key(|a| a.to_lowercase());
-    names.dedup();
-    names
+async fn list_fonts() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(platform::list_fonts)
+        .await
+        .map_err(|e| format!("task failed: {e}"))
 }
 
 /// Executables reachable via PATH as bare names (sorted, deduped) —
 /// feeds the auto-match suggestion list (port of egui's completion.rs).
 #[tauri::command]
-fn list_path_commands() -> Vec<String> {
-    let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(ft) = entry.file_type() else { continue };
-                if !ft.is_file() {
-                    continue;
-                }
-                let raw = entry.file_name().to_string_lossy().into_owned();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let executable = entry
-                        .metadata()
-                        .map(|m| m.permissions().mode() & 0o111 != 0)
-                        .unwrap_or(false);
-                    if !executable {
-                        continue;
-                    }
-                }
-                if !raw.is_empty() {
-                    names.insert(raw);
-                }
-            }
-        }
-    }
-    let mut sorted: Vec<String> = names.into_iter().collect();
-    sorted.sort();
-    sorted
+async fn list_path_commands() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(platform::list_path_commands)
+        .await
+        .map_err(|e| format!("task failed: {e}"))
 }
 
 /// Remote-control endpoint info for the in-app QR view.
@@ -1298,129 +1380,42 @@ fn remote_info() -> serde_json::Value {
     })
 }
 
-/// PSS (proportional set size) from smaps_rollup: shared pages count
-/// fractionally per process, so summing a process tree reports the
-/// REAL total instead of multiplying shared libraries/WebViews (RSS
-/// summed a WebKit multi-process app to absurd numbers). Falls back to
-/// sysinfo RSS where the file is unavailable (non-Linux).
-#[cfg(target_os = "linux")]
-fn proc_mem_bytes(pid: u32) -> Option<u64> {
-    let content = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
-    let line = content
-        .lines()
-        .find(|l| l.starts_with("ProportionalSetSize:"))?;
-    let kb: u64 = line["ProportionalSetSize:".len()..]
-        .trim()
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    Some(kb * 1024)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn proc_mem_bytes(_pid: u32) -> Option<u64> {
-    None
-}
-
-/// CPU% + RSS aggregated over each root's whole process tree (egui
-/// proc_stats parity). Shells are our children, so the app tree covers
-/// every terminal plus the UI/webview.
-fn tree_agg(
-    sys: &sysinfo::System,
-    roots: &[u32],
-    children: &std::collections::HashMap<u32, Vec<u32>>,
-) -> (f32, u64) {
-    use std::collections::{HashSet, VecDeque};
-    let mut cpu = 0f32;
-    let mut mem = 0u64;
-    let mut seen = HashSet::new();
-    let mut q: VecDeque<u32> = roots.iter().copied().collect();
-    while let Some(pid) = q.pop_front() {
-        if !seen.insert(pid) {
-            continue;
-        }
-        if let Some(p) = sys.process(sysinfo::Pid::from_u32(pid)) {
-            cpu += p.cpu_usage();
-            mem += proc_mem_bytes(pid).unwrap_or_else(|| p.memory());
-        }
-        if let Some(kids) = children.get(&pid) {
-            for k in kids {
-                q.push_back(*k);
-            }
-        }
-    }
-    (cpu, mem)
-}
-
 /// Three-level resource sampling for the 系统资源 panel: focused
 /// terminal, active workspace, and GLOBAL = every terminal across all
 /// workspaces (sum of each session's shell tree). The UI itself
 /// (opennex-tauri + WebKit processes + tunnels) is deliberately NOT
 /// counted — its footprint dwarfs the shells' and the panel's promise
 /// is "terminal usage", not "whole app" (let alone whole machine).
-/// `focused`/`workspace` carry SESSION SLOT ids (the
-/// frontend's term-N numbers) which map to the session shell pids here
-/// — raw pids from the frontend would be meaningless (and dangerous:
-/// slot 1 is init). CPU% is normalized to the machine's core count so
-/// a tree of busy processes reads as its share of the whole machine
-/// instead of a sum that exceeds 100. The SYS snapshot persists
-/// between polls (frontend polls every 2s) so the deltas are real.
+///
+/// `focused`/`workspace` carry SESSION SLOT ids (the frontend's term-N
+/// numbers) which map to the session shell pids here — raw pids from
+/// the frontend would be meaningless (and dangerous: slot 1 is init).
+/// The sampling itself runs on a dedicated thread (see `resources`):
+/// this command only hands over the request and waits, so a pathological
+/// process tree (a program forking thousands of short-lived children)
+/// can never stall the UI thread again.
 #[tauri::command]
-fn resource_stats(
-    state: tauri::State<AppState>,
+async fn resource_stats(
+    state: tauri::State<'_, AppState>,
     focused: Vec<String>,
     workspace: Vec<String>,
-) -> serde_json::Value {
-    let Some(sys_mutex) = SYS.get() else {
-        return json!({ "focused": null, "workspace": null, "app": null });
-    };
-    let roots_of = |slots: &[String]| -> Vec<u32> {
-        slots
-            .iter()
-            .filter_map(|sid| state.sessions.get(sid))
-            .map(|s| s.pid)
-            .filter(|&p| p != 0)
-            .collect()
-    };
-    let f_roots = roots_of(&focused);
-    let w_roots = roots_of(&workspace);
-    let mut sys = sys_mutex.lock().unwrap();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    let cores = sys.cpus().len().max(1) as f32;
-    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
-    for (pid, proc_) in sys.processes() {
-        if let Some(ppid) = proc_.parent() {
-            children
-                .entry(ppid.as_u32())
-                .or_default()
-                .push(pid.as_u32());
-        }
-    }
-    let tree = |roots: &[u32]| -> (f32, u64) {
-        let (cpu, mem) = tree_agg(&sys, roots, &children);
-        (cpu / cores, mem)
-    };
-    let f = tree(&f_roots);
-    let w = tree(&w_roots);
-    // 全局 = 所有工作空间所有终端的合计(每个会话的 shell 树求和,
-    // 互不重叠)。不含 opennex 自身/WebView/隧道——UI 体积远大于
-    // shell,计入会让"全局"虚高且偏离"终端占用"的语义。
-    let all_roots: Vec<u32> = state
-        .sessions
-        .inner
-        .lock()
-        .unwrap()
-        .values()
-        .map(|s| s.pid)
-        .filter(|&p| p != 0)
-        .collect();
-    let app = tree(&all_roots);
-    json!({
-        "focused": { "cpu": f.0, "mem": f.1 },
-        "workspace": { "cpu": w.0, "mem": w.1 },
-        "app": { "cpu": app.0, "mem": app.1 },
+) -> Result<serde_json::Value, String> {
+    let sessions = state.sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 槽位号 → shell pid(只在这一步短暂持锁,采样本身不碰会话表)。
+        let inner = sessions.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let pids = |ids: &[String]| {
+            ids.iter()
+                .filter_map(|id| inner.get(id))
+                .map(|s| s.pid)
+                .filter(|&p| p != 0)
+                .collect::<Vec<u32>>()
+        };
+        let all = inner.values().map(|s| s.pid).filter(|&p| p != 0).collect();
+        resources::sample(pids(&focused), pids(&workspace), all)
     })
+    .await
+    .map_err(|e| format!("task failed: {e}"))
 }
 
 /// System stats for the monitor page (CPU% + memory), via sysinfo.
@@ -1449,131 +1444,13 @@ async fn system_stats(state: tauri::State<'_, AppState>) -> Result<serde_json::V
     .map_err(|e| format!("task failed: {e}"))?
 }
 
-/// 一个可创建的终端 shell:展示名 + 程序 + 启动参数。
-#[derive(serde::Serialize, Clone)]
-struct ShellInfo {
-    name: String,
-    program: String,
-    args: Vec<String>,
-}
-
-fn shell_info(name: &str, program: &str, args: &[&str]) -> Option<ShellInfo> {
-    if std::path::Path::new(program).exists() {
-        Some(ShellInfo {
-            name: name.to_string(),
-            program: program.to_string(),
-            args: args.iter().map(|a| a.to_string()).collect(),
-        })
-    } else {
-        None
-    }
-}
-
-/// 跨平台 shell 目录:「新建终端(选择 Shell)」与设置页默认 shell 都用
-/// 它。Windows 上 /etc/shells 不存在,按已知位置 + PATH 探测
-/// cmd / PowerShell 5 / PowerShell 7 / Git Bash / WSL(含发行版枚举);
-/// Unix 读 /etc/shells 并补充常见手动安装位置。登录参数只给 Unix。
+/// 跨平台 shell 目录:「新建终端(选择 Shell)」与设置页默认 shell 都用它。
+/// Windows 上要跑 `wsl -l -q`(没装好时可能卡几秒),一律放阻塞线程池。
 #[tauri::command]
-fn list_shells() -> Vec<ShellInfo> {
-    #[cfg(windows)]
-    {
-        let mut out: Vec<ShellInfo> = Vec::new();
-        // 显式传 out 的普通函数(非闭包):避免闭包长期可变借用,让
-        // 后面的 WSL 发行版循环直接操作 out(此前借用引发 E0499/E0502)。
-        fn push_shell(out: &mut Vec<ShellInfo>, name: &str, program: &str, args: &[&str]) {
-            if let Some(info) = shell_info(name, program, args) {
-                if !out.iter().any(|s| s.program.eq_ignore_ascii_case(&info.program)) {
-                    out.push(info);
-                }
-            }
-        }
-        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-        let local_git = format!(r"{}\Programs\Git\bin\bash.exe", local);
-        push_shell(&mut out, "Command Prompt", r"C:\Windows\System32\cmd.exe", &[]);
-        push_shell(&mut out, "PowerShell", r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", &[]);
-        push_shell(&mut out, "PowerShell 7", r"C:\Program Files\PowerShell\7\pwsh.exe", &[]);
-        push_shell(&mut out, "Git Bash", r"C:\Program Files\Git\bin\bash.exe", &["-i", "-l"]);
-        push_shell(&mut out, "Git Bash", r"C:\Program Files (x86)\Git\bin\bash.exe", &["-i", "-l"]);
-        push_shell(&mut out, "Git Bash", &local_git, &["-i", "-l"]);
-        push_shell(&mut out, "WSL", r"C:\Windows\System32\wsl.exe", &[]);
-        // WSL 发行版枚举(尽力而为):wsl -l -q 输出 UTF-16LE。
-        let distros = std::process::Command::new(r"C:\Windows\System32\wsl.exe")
-            .arg("-l")
-            .arg("-q")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| {
-                let utf16: String = o
-                    .stdout
-                    .chunks_exact(2)
-                    .map(|c| char::from_u32(u16::from_le_bytes([c[0], c[1]]) as u32).unwrap_or('\0'))
-                    .collect();
-                let text = if utf16.contains('\0') || utf16.lines().all(|l| l.trim().is_empty()) {
-                    String::from_utf8_lossy(&o.stdout).into_owned()
-                } else {
-                    utf16
-                };
-                text.lines()
-                    .map(|l| l.trim().trim_matches('\0').to_string())
-                    .filter(|l| !l.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for d in distros {
-            let name = format!("WSL \u{b7} {d}");
-            push_shell(&mut out, &name, r"C:\Windows\System32\wsl.exe", &["-d", &d]);
-        }
-        if out.is_empty() {
-            push_shell(&mut out, "PowerShell", "powershell.exe", &[]);
-        }
-        out
-    }
-    #[cfg(not(windows))]
-    {
-        let mut paths: Vec<String> = std::fs::read_to_string("/etc/shells")
-            .unwrap_or_default()
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| l.to_string())
-            .collect();
-        // 手动安装的 shell 常不在 /etc/shells 里(macOS Homebrew 等)
-        for extra in [
-            "/opt/homebrew/bin/fish",
-            "/usr/local/bin/fish",
-            "/usr/local/bin/bash",
-            "/usr/local/bin/zsh",
-            "/usr/bin/fish",
-        ] {
-            if !paths.iter().any(|p| p == extra) {
-                paths.push(extra.to_string());
-            }
-        }
-        // 受限 shell(rbash/rksh)对终端应用是陷阱:cd/重定向全被禁,
-        // 且极易与同名正常 shell 混选——一律不进目录。
-        paths.retain(|p| {
-            let n = p.rsplit('/').next().unwrap_or(p);
-            n != "rbash" && n != "rksh"
-        });
-        // 同名 shell 只留一个(/bin 与 /usr/bin 重复;排序保证 /bin 优先)
-        paths.sort_by_key(|p| p.rsplit('/').next().unwrap_or(p).to_string());
-        paths.dedup_by(|a, b| {
-            a.rsplit('/').next().unwrap_or(a) == b.rsplit('/').next().unwrap_or(b)
-        });
-        let mut out: Vec<ShellInfo> = paths
-            .iter()
-            .filter_map(|p| shell_info(p.rsplit('/').next().unwrap_or(p), p, &["-l"]))
-            .collect();
-        if out.is_empty() {
-            out.push(ShellInfo {
-                name: "bash".into(),
-                program: "/bin/bash".into(),
-                args: vec!["-l".into()],
-            });
-        }
-        out
-    }
+async fn list_shells() -> Result<Vec<platform::ShellInfo>, String> {
+    tauri::async_runtime::spawn_blocking(platform::list_shells)
+        .await
+        .map_err(|e| format!("task failed: {e}"))
 }
 
 #[tauri::command]
@@ -1830,8 +1707,7 @@ async fn ai_chat(
 async fn ai_models(base_url: String, api_key: String) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let url = format!("{}/models", base_url.trim_end_matches('/'));
-        let mut req = ureq::get(&url)
-            .timeout(std::time::Duration::from_secs(15));
+        let mut req = ureq::get(&url).timeout(std::time::Duration::from_secs(15));
         if !api_key.is_empty() {
             req = req.set("Authorization", &format!("Bearer {api_key}"));
         }
@@ -1865,6 +1741,29 @@ async fn ai_models(base_url: String, api_key: String) -> Result<Vec<String>, Str
     .map_err(|e| format!("task failed: {e}"))?
 }
 
+/// 解析后的默认 shell(规则见 platform::resolve_default_shell):前端用它给
+/// 新终端的标签命名、标出「默认 Shell」。
+#[tauri::command]
+async fn default_shell(shell: Option<String>) -> String {
+    platform::resolve_default_shell(shell.as_deref())
+}
+
+/// main() 的第一件事:若是 Windows 前台探测的辅助进程(`--opennex-console-probe`,
+/// 见 platform.rs),跑完它就直接退出,不启动应用。
+pub fn run_if_probe_invocation() -> bool {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some(platform::PROBE_ARG) {
+            if let Some(pid) = args.next().and_then(|a| a.parse().ok()) {
+                platform::console_probe_main(pid);
+            }
+            return true;
+        }
+    }
+    false
+}
+
 pub fn run() {
     let _ = SYS.set(Mutex::new(sysinfo::System::new()));
     let _ = REMOTE_TOKEN.set(uuid::Uuid::new_v4().simple().to_string());
@@ -1874,7 +1773,7 @@ pub fn run() {
     };
     // Dedicated runtime thread for the WS server (Tauri manages its own).
     // (spawn_fg_poller 持有 sessions 的另一份 Arc,不随下面的 move 移走)
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     spawn_fg_poller(sessions.clone());
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1885,7 +1784,7 @@ pub fn run() {
     });
 
     use tauri::Manager;
-tauri::Builder::default()
+    tauri::Builder::default()
         .setup(|app| {
             // 历史指令持久化路径 + 启动恢复(退出不清空)
             let dir = app
@@ -1903,6 +1802,7 @@ tauri::Builder::default()
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             start_terminal,
+            default_shell,
             close_session,
             session_cwd,
             ws_port,
@@ -1936,17 +1836,19 @@ tauri::Builder::default()
 
 #[cfg(test)]
 mod workspace_history_tests {
-    use super::{list_shells, HistoryStore};
+    use super::{platform, HistoryStore};
 
-    /// Unix shell 检测探针(--nocapture 查看输出)
+    /// shell 目录探针(--nocapture 查看输出)
     #[test]
     fn shells_detected_on_unix() {
-        let shells = list_shells();
+        let shells = platform::list_shells();
         for s in &shells {
             println!("{} -> {} {:?}", s.name, s.program, s.args);
         }
         assert!(!shells.is_empty(), "至少检测到一个 shell");
-        assert!(shells.iter().all(|s| std::path::Path::new(&s.program).exists()));
+        assert!(shells
+            .iter()
+            .all(|s| std::path::Path::new(&s.program).exists()));
     }
 
     #[test]
@@ -2181,7 +2083,7 @@ mod pty_state_tests {
         // 按数值比对:1047 不是 47,带前导/后缀数字的也不是
         assert_eq!(scan(b"\x1b[?471h"), None);
         assert_eq!(scan(b"\x1b[?1049"), None); // 没收尾
-        // 非私有、非 h/l、查询形式(DECRQM)都不算切换
+                                               // 非私有、非 h/l、查询形式(DECRQM)都不算切换
         assert_eq!(scan(b"\x1b[1049h"), None);
         assert_eq!(scan(b"\x1b[?1049$p"), None);
         assert_eq!(scan(b"\x1b[?1049;1$y"), None);
@@ -2214,7 +2116,11 @@ mod pty_state_tests {
             assert_eq!(b.or(a), Some(false), "split at {split}: {a:?} / {b:?}");
             // 进入不能被漏成「离开之后」
             assert_ne!((a, b), (Some(false), Some(true)), "split at {split}");
-            assert_eq!(sc.feed(b"\x1b[?1049h"), Some(true), "split at {split}: 状态已错乱");
+            assert_eq!(
+                sc.feed(b"\x1b[?1049h"),
+                Some(true),
+                "split at {split}: 状态已错乱"
+            );
         }
         // 一个字节一块(最坏拆分)
         let mut sc = AltScreenScanner::new();
@@ -2277,7 +2183,11 @@ mod pty_state_tests {
         let session = sessions.get("fg-test").expect("session");
         // 交互式 sh 就绪、等待输入
         std::thread::sleep(std::time::Duration::from_millis(400));
-        assert_eq!(shell_in_foreground(&session), Some(true), "提示符下 shell 应在前台");
+        assert_eq!(
+            shell_in_foreground(&session),
+            Some(true),
+            "提示符下 shell 应在前台"
+        );
 
         session
             .writer
@@ -2286,12 +2196,20 @@ mod pty_state_tests {
             .write_all(b"sleep 1\n")
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(400));
-        assert_eq!(shell_in_foreground(&session), Some(false), "sleep 运行期间 shell 不在前台");
+        assert_eq!(
+            shell_in_foreground(&session),
+            Some(false),
+            "sleep 运行期间 shell 不在前台"
+        );
 
         std::thread::sleep(std::time::Duration::from_millis(1200));
-        assert_eq!(shell_in_foreground(&session), Some(true), "sleep 退出后 shell 回到前台");
+        assert_eq!(
+            shell_in_foreground(&session),
+            Some(true),
+            "sleep 退出后 shell 回到前台"
+        );
 
-        let _ = sessions.remove("fg-test");
+        sessions.remove("fg-test");
         let _ = session.killer.lock().unwrap().kill();
     }
 
@@ -2307,10 +2225,16 @@ mod ws_state_frame_tests {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
-    type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
 
     /// 读到满足条件的状态帧为止(跳过二进制输出帧),超时即失败。
-    async fn wait_state(ws: &mut Ws, what: &str, ok: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    async fn wait_state(
+        ws: &mut Ws,
+        what: &str,
+        ok: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -2334,7 +2258,9 @@ mod ws_state_frame_tests {
     }
 
     async fn send_line(ws: &mut Ws, line: &str) {
-        ws.send(Message::Binary(format!("{line}\r").into_bytes().into())).await.unwrap();
+        ws.send(Message::Binary(format!("{line}\r").into_bytes().into()))
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -2362,7 +2288,9 @@ mod ws_state_frame_tests {
             )
             .expect("spawn sh");
             let url = format!("ws://127.0.0.1:{port}/ws?session=ws-state");
-            let (mut ws, _) = tokio_tungstenite::connect_async(url.clone()).await.expect("connect");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url.clone())
+                .await
+                .expect("connect");
 
             // 1) 挂载后第一帧就是当前状态:提示符(自动匹配可用)
             let first = wait_state(&mut ws, "挂载状态", |_| true).await;
@@ -2390,12 +2318,99 @@ mod ws_state_frame_tests {
             //    即使此时滚动缓冲尾部已不含切换序列,状态也不丢
             send_line(&mut ws, r"printf '\033[?1049h'").await;
             wait_state(&mut ws, "重新进入备用屏幕", |v| v["alt"] == true).await;
-            let (mut ws2, _) = tokio_tungstenite::connect_async(url).await.expect("reconnect");
+            let (mut ws2, _) = tokio_tungstenite::connect_async(url)
+                .await
+                .expect("reconnect");
             let reattached = wait_state(&mut ws2, "重新挂载的状态", |_| true).await;
             assert_eq!(reattached["alt"], true, "{reattached}");
             assert_eq!(reattached["atPrompt"], false, "{reattached}");
 
-            let _ = sessions.remove("ws-state");
+            sessions.remove("ws-state");
         });
+    }
+}
+
+/// Windows CI 专用:辅助进程依赖的两个 API(AttachConsole + GetConsoleProcessList)
+/// 在 ConPTY 控制台上的真实行为。没有 Windows 开发机,这段只在 CI 的
+/// windows-latest 上跑;它红了就说明前台探测的前提不成立,得回退成恒 true。
+#[cfg(all(test, windows))]
+mod windows_console_tests {
+    use super::*;
+
+    #[test]
+    fn console_members_tracks_children_of_cmd() {
+        use std::io::Write;
+        let sessions: Arc<SessionMap> = Arc::default();
+        spawn_pty(
+            "fg-win-test".into(),
+            1,
+            "cmd".into(),
+            sessions.clone(),
+            120,
+            40,
+            Some(vec!["cmd.exe".into()]),
+            None,
+            None,
+        )
+        .expect("spawn cmd");
+        let session = sessions.get("fg-win-test").expect("session");
+        // 整条判定链(进程树 + 控制台成员),与轮询里走的一样
+        let probe = || -> Option<(bool, String)> {
+            let tree = platform::children_by_parent();
+            match platform::fg_step(&tree, session.pid) {
+                platform::FgStep::Unknown => None,
+                platform::FgStep::Prompt => Some((true, String::new())),
+                platform::FgStep::NeedConsole(cands) => {
+                    platform::console_members_detached(session.pid)
+                        .ok()
+                        .map(|members| {
+                            let (fg, _, name) =
+                                platform::fg_after_console(session.pid, &cands, &members);
+                            (fg, name)
+                        })
+                }
+            }
+        };
+        let mut at_prompt = false;
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if probe() == Some((true, String::new())) {
+                at_prompt = true;
+                break;
+            }
+        }
+        assert!(
+            at_prompt,
+            "提示符下 shell 应在前台:{:?}",
+            platform::console_members_detached(session.pid)
+        );
+
+        session
+            .writer
+            .lock()
+            .unwrap()
+            .write_all(b"ping -n 60 127.0.0.1\r\n")
+            .unwrap();
+        let mut running = None;
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if let Some(state @ (false, _)) = probe() {
+                running = Some(state);
+                break;
+            }
+        }
+        assert_eq!(
+            running,
+            Some((false, "ping".into())),
+            "ping 运行期间 shell 不在前台"
+        );
+
+        // 收尾:整棵树杀掉(ping 自己会跑满 60 秒)
+        let mut kill = std::process::Command::new("taskkill");
+        kill.args(["/F", "/T", "/PID"]).arg(session.pid.to_string());
+        platform::hide_console_window(&mut kill);
+        let _ = kill.output();
+        let _ = sessions.remove("fg-win-test");
+        let _ = session.killer.lock().unwrap().kill();
     }
 }

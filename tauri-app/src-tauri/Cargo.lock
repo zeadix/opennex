@@ -2518,6 +2518,7 @@ dependencies = [
  "futures-util",
  "hyper",
  "hyper-util",
+ "libc",
  "portable-pty",
  "serde",
  "serde_json",
@@ -2532,6 +2533,7 @@ dependencies = [
  "tower",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

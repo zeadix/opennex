@@ -18,7 +18,11 @@ OpenNex 是一个跨平台(Windows/macOS/Linux)工作空间终端管理器:多�
 - 字号层级：11（辅助）/12（正文）/13（菜单·标签）/15（面板标题），间距 4 的倍数
 - 弹窗与浮窗可 Esc 关闭（终端焦点内的 Esc 永远属于终端程序）；危险操作有确认；反馈走 toast（可读不依赖时长）
 - 应用快捷键一律 `Ctrl+Shift+…`（终端友好方案，默认表见 `tauri-app/src/shortcuts/shortcuts.ts`）；`Ctrl+字母/F 键` 留给终端程序；经典(旧 egui)方案可在设置切回
-- 外壳层级：左侧固定工作空间侧栏（可折叠/拖宽，<1000px 自动折叠）、单条终端标签栏（自动命名：稳定前台程序名 ≥1.5s 才改）、右侧工具面板一次一个（AI/历史/收藏/SSH/系统资源/快捷设置）
+- 外壳层级：左侧固定工作空间侧栏（可折叠/拖宽，<1000px 自动折叠）、终端区、工具面板主 dock（`tauri-app/src/dock/mainDock.ts`）：AI/历史/收藏/SSH/系统资源/快捷设置都是主 dock 里的标签页，可同时打开多个。首个面板在终端右侧展开（约 30% 宽），之后的面板并入同一标签组；面板标签可拖到任意边缘分屏、拖进别的标签栏、拖分隔条调宽；布局持久化（`opennex-main-layout-v2`）；藏在未选中标签里的面板停止轮询
+- 终端标签自动命名：默认名 `<shell> <序号>`，shell 名以会话建立时后端报回的实际程序为准；前台程序稳定 ≥1.5s 才改成程序名，程序退出、回到提示符即改回默认名；用户手动改过的名字永不被覆盖（回归 `test/tab-autoname.mjs`）
 - 终端显示（三平台一致，实现见 `tauri-app/src/terminal/render.ts`，回归 `test/terminal-render.mjs`）：画布渲染器逐格拷贝字形（中文/符号不拉动后续字符），盒线与块元素程序绘制、不依赖系统字体；容器无内边距，不足一格的余量用最后一列/行的底色延伸；CJK 回退用内置 Maple Mono CN 子集（`scripts/build-cjk-subset.py`，汉字恰为两格，OFL）
+- 后端平台相关代码只放 `tauri-app/src-tauri/src/platform.rs`（shell/字体/进程）与 `resources.rs`（资源采样）；没有 Windows/macOS 开发机，改平台分支后必须跑 `tauri-app/scripts/xcheck.sh`（Linux/macOS/Windows x64/Windows ARM64 四个目标连测试一起编译校验）
+- `#[tauri::command]` 的同步函数跑在 UI 线程：任何可能慢的操作（/proc 扫描、子进程、wsl/PowerShell 探测）一律 async + `spawn_blocking`；系统资源采样走专用线程 + 请求合并（`resources.rs`）——同步采样曾让主线程 100% 卡死
+- Windows：主进程绝不调用 AttachConsole/AllocConsole（挂上控制台的瞬间用户按 Ctrl+C 会直接杀死整个应用）；前台判定交给辅助进程（`--opennex-console-probe`）。GUI 进程起的子进程（探测命令、cloudflared）必须经 `platform::hide_console_window`，否则会弹出黑色控制台窗口
 - 空状态必须说明能做什么并给一个主按钮（EmptyState 组件）
 - i18n：9 语言全量覆盖，禁止 UI 层硬编码文案
