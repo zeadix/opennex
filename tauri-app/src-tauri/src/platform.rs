@@ -695,7 +695,10 @@ pub fn children_by_parent() -> ProcTree {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                let name = name.strip_suffix(".exe").unwrap_or(&name).to_lowercase();
+                // 先小写再剥后缀:映像名可能整串大写(PING.EXE),先剥会被
+                // 大写后缀绊住,剥完留下 "ping.exe"。
+                let name = name.to_lowercase();
+                let name = name.strip_suffix(".exe").unwrap_or(&name).to_string();
                 out.entry(entry.th32ParentProcessID)
                     .or_default()
                     .push((entry.th32ProcessID, name));
