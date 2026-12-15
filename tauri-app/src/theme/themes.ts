@@ -411,6 +411,8 @@ export function applyThemeObject(theme: Theme) {
   // Shape/shadow tokens derive from the accent + dark flag so custom and
   // preset themes stay consistent (website parity: soft two-layer shadows,
   // translucent accent washes instead of solid tints).
+  root.style.setProperty("--work-paper", theme.dark ? "var(--bg-elevated)" : "var(--bg)");
+  root.style.setProperty("--work-canvas", theme.dark ? "var(--bg-panel)" : "color-mix(in srgb, var(--bg) 96.5%, var(--text))");
   root.style.setProperty("--accent-soft", withAlpha(theme.colors.accent, theme.dark ? 0.14 : 0.1));
   root.style.setProperty("--shadow-pop", theme.dark
     ? "0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.38)"

@@ -35,10 +35,11 @@ const term = () => page.locator('[data-term-slot] >> visible=true').first();
 const focusTerm = async () => { await term().click({ position: { x: 500, y: 300 } }); await wait(150); };
 /** 打开顶栏菜单并点第 idx 项(不关菜单可先截图)。 */
 const menu = async (label, idx) => {
+  if (!["主题","语言"].includes(label)) await page.locator(".brand-menu").click();
   await topBtn(label).click();
   await wait(350);
   if (idx === undefined) return;
-  await page.locator(".animate-fade-up.absolute > div").nth(idx).click();
+  await page.locator(".work-dropdown > div").nth(idx).click();
   await wait(700);
 };
 const escAll = async () => { await page.keyboard.press("Escape"); await wait(200); };
@@ -117,6 +118,7 @@ for (const label of ["工作空间", "视图", "主题", "语言", "帮助"]) {
   await page.mouse.click(900, 600);            // 点击终端 = 关掉任何打开的菜单
   await page.mouse.move(1100, 500);            // 鼠标离开顶栏
   await wait(200);
+  if (!["主题","语言"].includes(label)) await page.locator(".brand-menu").click();
   await topBtn(label).click(); await wait(500);
   await shot(`menu-${label}`);
   await page.mouse.click(900, 600); await wait(200);
@@ -179,7 +181,7 @@ await page.setViewportSize({ width: 1280, height: 800 }); await wait(600);
 // ── H. 浅色主题 ──
 await fresh();
 await topBtn("主题").click(); await wait(400);
-const items = page.locator(".animate-fade-up.absolute > div");
+const items = page.locator(".work-dropdown > div");
 const names = await items.allTextContents();
 console.log("主题列表:", JSON.stringify(names));
 const lightIdx = names.findIndex((x) => /light|浅色|亮/i.test(x));

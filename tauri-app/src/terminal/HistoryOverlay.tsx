@@ -1,545 +1,1034 @@
-import { useI18n } from '../i18n-context';
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FiFolder, FiPlus, FiStar, FiTrash2, FiEdit2, FiX } from "react-icons/fi";
-import { invoke } from "./tauri";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { cursorBySlot, cursorRefreshers, focusedSlot, sendTo } from "./registry";
-import { beginOverlayDrag } from "./TerminalPane";
-import { loadSettings } from "../settings";
-import { FavFolder, loadFolders, newFolderId, persistFolders } from "../favorites";
-import PromptDialog from "../components/PromptDialog";
+import {
+  FiChevronDown,
+  FiDownload,
+  FiUpload,
+  FiCheck,
+  FiClock,
+  FiCopy,
+  FiCornerDownLeft,
+  FiEdit2,
+  FiFolder,
+  FiGrid,
+  FiPlus,
+  FiSearch,
+  FiStar,
+  FiTerminal,
+  FiTrash2,
+  FiX,
+} from "react-icons/fi";
+import { useI18n } from "../i18n-context";
+import { fmt } from "../i18n";
+import {
+  type Detail,
+  favoriteJSON,
+  mergeFavorites,
+  withoutCommand,
+  FavoriteConflict,
+  type FavFolder,
+  newFolderId,
+  persistFolders,
+  useFolders,
+} from "../favorites";
+import { invoke } from "./tauri";
+import { type InputState, unsafeCommand, focusedSlot, insertCommand, subscribeFocusedSlot } from "./registry";
+import { copyToClipboard } from "./clipboard";
+import { useHistoryPosition } from "./useHistoryPosition";
+import "./history.css";
 
-interface HistEntry {
-  id: number;
-  cmd: string;
-  hits: number;
-}
+import { type Entry, type ScopeSlots, mergeEntries, indexCommands, rank, fields, expand } from "./historyModel";
+import { loadShortcuts, matchesBinding } from "../shortcuts/shortcuts";
+type Dialog =
+  | { kind: "editor"; original: string }
+  | { kind: "insert"; cmd: string; reason: "remote" | "append" }
+  | { kind: "transfer"; title: string; message: string; apply: () => void }
+  | { kind: "name"; folder?: FavFolder; cmd?: string }
+  | { kind: "save"; cmd: string }
+  | { kind: "confirm"; title: string; message: string; apply: () => void };
 
-type Col = "hist" | "folders" | "items";
-
-/**
- * The manual command palette (egui parity), three columns:
- * 1. 指令历史 — click/Enter inserts, ☆ adds to the selected folder,
- *    × deletes the record, rows DRAG into a folder.
- * 2. 收藏夹 — create/rename/delete folders; a drop target for history
- *    rows; Enter opens the folder.
- * 3. 指令 — the selected folder's commands; click/Enter inserts, × removes.
- * Insert puts the command on the terminal's input line WITHOUT executing.
- */
-interface HistoryOverlayProps {
-  /** 本终端自己的历史(每终端一份,关闭终端即清) */
+type Props = {
+  scopes: ScopeSlots;
+  initial?: string;
   sessionId: number;
+  terminalName: string;
+  follow: boolean;
   onClose: () => void;
-}
+};
 
-export default function HistoryOverlay(props: HistoryOverlayProps) {
-  return <WorkspaceHistoryOverlay key={props.sessionId} {...props} />;}
-
-function WorkspaceHistoryOverlay({ sessionId, onClose }: HistoryOverlayProps) {
+export default function HistoryOverlay({ sessionId, terminalName, scopes, initial, follow, onClose }: Props) {
   const T = useI18n();
-  const [hist, setHist] = useState<HistEntry[]>([]);
-  const [folders, setFolders] = useState<FavFolder[]>(() => loadFolders());
-  const [col, setCol] = useState<Col>("hist");
-  const [selH, setSelH] = useState(0);
-  const [selF, setSelF] = useState(0);
-  const [selI, setSelI] = useState(0);
-  const [dragOver, setDragOver] = useState<string | null>(null);
-  const [prompt, setPrompt] = useState<{ title: string; value?: string; onOk: (v: string) => void } | null>(null);
-  const [q, setQ] = useState("");
-  const [confirmClear, setConfirmClear] = useState(false);
-  const listRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  // 定位模型（设置「指令弹层跟随输入光标」）：
-  //   开 = 每次呼出都锚在「聚焦终端」的输入光标处（光标行下方，贴底
-  //        翻上方，贴边收进视口），不可拖拽；
-  //   关 = 固定位置：顶部拖拽条可拖动，位置记忆到 localStorage，下次
-  //        呼出仍在原位，不跟随光标。
-  const follow = loadSettings().followCursor;
-  const overlayRef = useRef<HTMLDivElement | null>(null);
-  const [fixedPos, setFixedPos] = useState<{ x: number; y: number } | null>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("opennex-palette-pos") ?? "null");
-    } catch {
-      return null;
-    }
-  });
-  const [anchored, setAnchored] = useState<{ left: number; top: number } | null>(null);
-  const anchoredRef = useRef(anchored);
-  anchoredRef.current = anchored;
+  const { ref, drag } = useHistoryPosition(sessionId, follow);
+  const search = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const composing = useRef(false);
+  const bindings = loadShortcuts();
+  const file = useRef<HTMLInputElement>(null);
+  const [manage, setManage] = useState(false);
+  const [range, setRange] = useState<"local" | "host" | "workspace">("local");
+  const [scroll, setScroll] = useState(0);
+  const [undo, setUndo] = useState<{ before: FavFolder[]; after: FavFolder[] }>();
+  const editBase = useRef<FavFolder[]>([]);
+  const [draft, setDraft] = useState<Detail>({ cmd: "", label: "", note: "", template: false });
+  const [values, setValues] = useState(new Map<string, string>());
+  const params = draft.template ? fields(draft.cmd) : [];
+  const resolved = draft.template ? expand(draft.cmd, values) : draft.cmd;
+  const incomplete = params.some((k) => !values.get(k)?.trim());
+  const [history, setHistory] = useState<Entry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const folders = useFolders();
+  const [scope, setScope] = useState("all");
+  const [query, setQuery] = useState("");
+  const [selection, setSelection] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [name, setName] = useState("");
+  const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState(false);
+  const [dropTarget, setDropTarget] = useState("");
+  const [copied, setCopied] = useState("");
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(""), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const activeFolder = folders.find((f) => f.id === scope);
+  useEffect(() => {
+    if (!activeFolder && !["all", "history", "stars"].includes(scope)) setScope("stars");
+  }, [scope, activeFolder]);
+  const commands = useMemo(() => indexCommands(history, folders), [history, folders]);
+  const needle = query.trim().toLowerCase();
+  const matches = useMemo(
+    () => (loading && scope === "all" ? [] : rank(commands, needle)),
+    [commands, needle, loading, scope],
+  );
+  const counts = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const item of matches) for (const id of item.locations) totals.set(id, (totals.get(id) ?? 0) + 1);
+    return totals;
+  }, [matches]);
+  const shown = useMemo(
+    () =>
+      matches.filter((row) => {
+        if (scope === "history") return !!row.entry;
+        if (scope === "stars") return row.locations.length > 0;
+        return scope === "all" || (!!activeFolder && row.locations.includes(activeFolder.id));
+      }),
+    [matches, scope, activeFolder],
+  );
+  // 始终按指令内容选择，过滤、删除或异步加载后不会保留越界下标。
+  const index = Math.max(
+    0,
+    shown.findIndex((row) => row.cmd === selection),
+  );
+  const current = shown[index];
+  const rowHeight = 31;
+  const first = Math.max(0, Math.min(shown.length - 20, Math.floor(scroll / rowHeight) - 5));
+  const end = Math.min(shown.length, first + 24);
+  const [overflow, setOverflow] = useState(false);
   useLayoutEffect(() => {
-    if (!follow) {
-      setAnchored(null);
-      return;
-    }
-    // 打开时（及窗口尺寸变化时）刷新光标坐标再定位。
-    const compute = () => {
-      cursorRefreshers.forEach((fn) => fn());
-      const el = overlayRef.current;
-
-      // 多终端：取「聚焦终端」分桶里的光标（pane 本地坐标），用宿主
-      // 矩形×缩放映射回视口。聚焦槽位若还没有光标数据（尚未输入），
-      // 退回右上角默认位。
-      const entry = cursorBySlot.get(focusedSlot.value);
-      if (!el || !entry || entry.host.w <= 0) {
-        setAnchored(null);
-        return;
-      }
-      const zoom = entry.zoom || 1;
-      const curX = entry.host.left + entry.x * zoom;
-      const curTop = entry.host.top + entry.y * zoom;
-      const lineH = (entry.h || 20) * zoom;
-      const r = el.getBoundingClientRect();
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      let left = Math.min(curX, vw - r.width - 4);
-      if (left + r.width > vw - 4) left = curX - r.width;
-      left = Math.max(4, Math.min(left, vw - r.width - 4));
-      let top = curTop + lineH + 4;
-      if (top + r.height > vh - 4) top = Math.max(4, curTop - r.height - 6);
-      top = Math.max(4, Math.min(top, vh - r.height - 4));
-      setAnchored({ left, top });
-    };
-    compute();
-    window.addEventListener("resize", compute);
-    // 面板打开时光标分桶可能还没就绪（终端尚未输入过/坐标未刷）：
-    // 轮询重定位直到锚到光标，拿到后停止（resize 事件继续维护）。
-    let settled = false;
-    const poll = window.setInterval(() => {
-      if (settled) return;
-      compute();
-      if (anchoredRef.current) {
-        settled = true;
-        window.clearInterval(poll);
-      }
-    }, 250);
-    window.setTimeout(() => window.clearInterval(poll), 3000);
-    return () => {
-      window.removeEventListener("resize", compute);
-      window.clearInterval(poll);
-    };
-  }, [follow]);
-
-  const DEFAULT_POS: React.CSSProperties = { right: 24, top: 56 };
-  const posStyle: React.CSSProperties = follow
-    ? anchored ?? DEFAULT_POS
-    : fixedPos
-      ? { left: fixedPos.x, top: fixedPos.y }
-      : DEFAULT_POS;
+    const item = list.current?.querySelector<HTMLElement>("[aria-selected=true] code");
+    const measure = () => setOverflow(!!item && item.scrollWidth > item.clientWidth);
+    if (!item) return;
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(item);
+    return () => observer.disconnect();
+  }, [current, manage, first]);
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setUndo(undefined), 5000);
+    return () => clearTimeout(timer);
+  }, [undo]);
 
   useEffect(() => {
     let stale = false;
-    invoke<HistEntry[]>("get_history", { sessionId: String(sessionId) })
-      .then((list) => { if (!stale) setHist(list); })
-      .catch(() => { if (!stale) setHist([]); });
-    return () => { stale = true; };
-  }, [sessionId]);
-
-  // 设计稿（官网预览图）中的搜索：实时过滤历史行。
-  const needle = q.trim().toLowerCase();
-  const filtered = needle ? hist.filter((h) => h.cmd.toLowerCase().includes(needle)) : hist;
-
-  const saveFolders = (next: FavFolder[]) => {
-    setFolders(next);
-    persistFolders(next);
-  };
-
-  const insert = (cmd: string) => {
-    sendTo(focusedSlot.value, new TextEncoder().encode(cmd));
-    window.dispatchEvent(
-      new CustomEvent("opennex-line-set", { detail: { slot: focusedSlot.value, text: cmd } }),
-    );
-    onClose();
-  };
-
-  const activeFolder = () => folders[Math.min(selF, folders.length - 1)] ?? null;
-  const favSet = new Set(activeFolder()?.items ?? []);
-
-  const addCmdToFolder = (folderId: string, cmd: string) => {
-    saveFolders(
-      folders.map((f) =>
-        f.id === folderId ? { ...f, items: f.items.includes(cmd) ? f.items : [...f.items, cmd] } : f,
-      ),
-    );
-  };
-
-  const deleteHist = (id: number) => {
-    invoke("delete_history", { sessionId: String(sessionId), id }).catch(() => {});
-    setHist((prev) => prev.filter((e) => e.id !== id));
-  };
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // 确认框/命名对话框打开时,所有按键归对话框——
-      // 否则这里的 Enter 分支会把选中命令「执行」并关闭浮层,
-      // 用户在命名框里按回车就变成误执行 + 整框关闭。
-      if (prompt || confirmClear) return;
-      // Capture-phase interception: handled keys must not also reach the
-      // terminal (arrow keys would drive the shell history under us).
-      const handled = ["Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"].includes(e.key);
-      if (handled) e.stopPropagation();
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        if (col === "hist") setSelH((s) => Math.max(0, s - 1));
-        else if (col === "folders") setSelF((s) => Math.max(0, s - 1));
-        else setSelI((s) => Math.max(0, s - 1));
-      } else if (e.key === "ArrowDown") {
-        e.preventDefault();
-        if (col === "hist") setSelH((s) => Math.min(filtered.length - 1, s + 1));
-        else if (col === "folders") setSelF((s) => Math.min(folders.length - 1, s + 1));
-        else setSelI((s) => Math.min((activeFolder()?.items.length ?? 1) - 1, s + 1));
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        if (col === "hist") {
-          setCol(folders.length > 0 ? "folders" : filtered.length > 0 ? "hist" : "folders");
-        } else if (col === "folders" && (activeFolder()?.items.length ?? 0) > 0) {
-          setCol("items");
-        }
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        if (col === "items") setCol("folders");
-        else if (col === "folders") setCol("hist");
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        if (col === "hist") {
-          const cmd = filtered[selH]?.cmd;
-          if (cmd) insert(cmd);
-        } else if (col === "folders") {
-          if (folders[selF] && (folders[selF].items.length > 0 || true)) setCol("items");
-        } else {
-          const cmd = activeFolder()?.items[selI];
-          if (cmd) insert(cmd);
-        }
-      }
+    setLoading(true);
+    setFailed(false);
+    const ids = range === "local" ? [sessionId] : scopes[range];
+    Promise.all(ids.map((id) => invoke<Entry[]>("get_history", { sessionId: String(id) })))
+      .then((groups) => {
+        if (!groups.every(Array.isArray)) throw Error();
+        return mergeEntries(groups);
+      })
+      .then((rows) => {
+        if (!Array.isArray(rows)) throw new Error();
+        if (!stale) setHistory(rows);
+      })
+      .catch(() => {
+        if (!stale) setFailed(true);
+      })
+      .finally(() => {
+        if (!stale) setLoading(false);
+      });
+    return () => {
+      stale = true;
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hist, filtered, q, folders, col, selH, selF, selI, prompt, confirmClear, onClose]);
+  }, [sessionId, revision, range, scopes]);
+
+  useLayoutEffect(() => {
+    composing.current = false;
+    if (dialog) ref.current?.querySelector<HTMLElement>("[data-initial]")?.focus();
+    else search.current?.focus();
+  }, [dialog]);
 
   useEffect(() => {
-    const ref = col === "hist" ? listRefs.current.hist : col === "folders" ? listRefs.current.folders : listRefs.current.items;
-    const sel = col === "hist" ? selH : col === "folders" ? selF : selI;
-    ref?.children[sel]?.scrollIntoView({ block: "nearest" });
-  }, [selH, selF, selI, col]);
+    const outside = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const unsubscribe = subscribeFocusedSlot(() => {
+      if (focusedSlot.value !== sessionId) onClose();
+    });
+    document.addEventListener("pointerdown", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      unsubscribe();
+    };
+  }, [sessionId, onClose]);
 
-  const colHeadCls = (c: Col) => `text-[11px] ${col === c ? "text-[var(--accent)]" : "text-[var(--text-faint)]"}`;
-  const rowCls = (c: Col, active: boolean) =>
-    `group flex cursor-pointer items-center gap-2 px-3 py-1.5 font-mono text-[12px] ${
-      active ? "bg-[var(--accent-dim)] text-[var(--text)]" : "text-[var(--text-dim)]"
-    }`;
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!box) return;
+    const y = index * rowHeight;
+    if (box.scrollTop > y) box.scrollTop = y;
+    if (box.scrollTop + box.clientHeight < y + rowHeight) box.scrollTop = y + rowHeight - box.clientHeight;
+    setScroll(box.scrollTop);
+  }, [index, scope, query, current, manage, overflow]);
 
-  const items = activeFolder()?.items ?? [];
+  const close = () => {
+    onClose();
+    if (focusedSlot.value === sessionId) window.dispatchEvent(new Event("opennex-focus-terminal"));
+  };
+  const edit = (next: Dialog | null) => {
+    setNotice("");
+    setName(next?.kind === "name" ? (next.folder?.name ?? "") : "");
+    setDialog(next);
+  };
+  const selectScope = (id: string) => {
+    if (range !== "local" && id !== "history") {
+      setHistory([]);
+      setLoading(true);
+      setRange("local");
+    }
+    setScope(id);
+    setSelection(null);
+    setNotice("");
+    search.current?.focus();
+  };
+  const detailFor = (cmd: string) => folders.flatMap((f) => f.details ?? []).find((d) => d.cmd === cmd);
+  const editor = (cmd: string) => {
+    editBase.current = folders;
+    setValues(new Map());
+    setDraft(detailFor(cmd) ?? { cmd, label: "", note: "", template: false });
+    edit({ kind: "editor", original: cmd });
+  };
+  useEffect(() => {
+    if (initial) editor(initial);
+  }, [initial]);
+  const insert = (cmd: string, confirmed?: InputState) => {
+    if (pending || composing.current) return;
+    if (!dialog && detailFor(cmd)?.template) return editor(cmd);
+    const result = insertCommand(sessionId, cmd, confirmed);
+    if (result === "ok") close();
+    else if (result === "append" || result === "remote") edit({ kind: "insert", cmd, reason: result });
+    else
+      setNotice(
+        result === "unsafe"
+          ? T.hpUnsafe
+          : result === "broadcast"
+            ? T.hpBroadcast
+            : result === "busy"
+              ? T.hpPrompt
+              : T.hpOffline,
+      );
+  };
+  const save = async (next: FavFolder[], reversible = false, expected = folders) => {
+    setPending(true);
+    try {
+      await persistFolders(next, expected);
+      edit(null);
+      setUndo(reversible ? { before: expected, after: next } : undefined);
+      return true;
+    } catch (e) {
+      setNotice(e instanceof FavoriteConflict ? T.hpConflict : T.hpSaveError);
+      return false;
+    } finally {
+      setPending(false);
+    }
+  };
+  const addTo = (folder: FavFolder, cmd: string) => {
+    if (folder.items.includes(cmd)) return;
+    const detail = detailFor(cmd);
+    save(
+      folders.map((f) =>
+        f !== folder ? f : { ...f, items: [...f.items, cmd], details: detail ? [...(f.details ?? []), detail] : f.details },
+      ),
+      true,
+    );
+  };
+  const defaultFolder = (): FavFolder => ({ id: newFolderId(), name: T.uDefaultFolder, items: [] });
+  const star = (cmd: string) => {
+    if (folders.some((f) => f.items.includes(cmd))) {
+      save(
+        folders.map((f) => withoutCommand(f, cmd)),
+        true,
+      );
+    } else if (!folders.length) save([{ ...defaultFolder(), items: [cmd] }], true);
+    else addTo(folders[0], cmd);
+  };
+  const saveDraft = () => {
+    if (dialog?.kind !== "editor" || !draft.cmd.trim()) return;
+    const exists = folders.some((f) => f.items.includes(draft.cmd));
+    const next = (folders.length ? folders : [defaultFolder()]).map((f, i) => {
+      if (exists ? !f.items.includes(draft.cmd) : i !== 0) return f;
+      return {
+        ...f,
+        items: exists ? f.items : [...f.items, draft.cmd],
+        details: [...(f.details ?? []).filter((d) => d.cmd !== draft.cmd), draft],
+      };
+    });
+    save(next, true, editBase.current);
+  };
+  const copy = async (cmd: string) => {
+    if (!(await copyToClipboard(cmd))) {
+      setNotice(T.hpCopyError);
+      return;
+    }
+    setCopied(cmd);
+    setNotice("");
+  };
+  const importFile = async (data?: File) => {
+    if (!data) return;
+    try {
+      if (data.size > 4194304) throw Error();
+      const next = mergeFavorites(folders, await data.text());
+      const count = (fs: FavFolder[]) => fs.reduce((sum, f) => sum + f.items.length, 0);
+      edit({
+        kind: "transfer",
+        title: T.hpImport,
+        message: T.hpMerge + " · " + count(folders) + " → " + count(next),
+        apply: () => save(next),
+      });
+    } catch {
+      setNotice(T.hpInvalid);
+    }
+  };
+  const exportFile = () =>
+    edit({
+      kind: "transfer",
+      title: T.hpExport,
+      message: T.hpPlain,
+      apply: async () => {
+        setPending(true);
+        try {
+          const path = await invoke<string>("export_favorites", { data: favoriteJSON(folders) });
+          if (!path) throw Error();
+          edit(null);
+          setNotice(path);
+        } catch {
+          setNotice(T.hpSaveError);
+        } finally {
+          setPending(false);
+        }
+      },
+    });
+  const submitName = async () => {
+    if (dialog?.kind !== "name" || !name.trim()) return;
+    const label = name.trim();
+    const id = dialog.folder?.id ?? newFolderId();
+    if (folders.some((f) => f.id !== id && f.name.toLowerCase() === label.toLowerCase())) {
+      setNotice(T.hpDuplicate);
+      return;
+    }
+    const next = dialog.folder
+      ? folders.map((f) => (f.id === id ? { ...f, name: label } : f))
+      : [
+          ...folders,
+          {
+            id,
+            name: label,
+            items: dialog.cmd ? [dialog.cmd] : [],
+            details: dialog.cmd && detailFor(dialog.cmd) ? [detailFor(dialog.cmd)!] : undefined,
+          },
+        ];
+    if ((await save(next, !!dialog.cmd)) && !dialog.folder && !dialog.cmd) {
+      setQuery("");
+      selectScope(id);
+    }
+  };
+  const removeFolder = (folder: FavFolder) =>
+    edit({
+      kind: "confirm",
+      title: T.uDeleteFolder,
+      message: fmt(T.uDeleteFolderConfirm, { name: folder.name, n: folder.items.length }),
+      apply: async () => {
+        if (await save(folders.filter((f) => f.id !== folder.id))) selectScope("all");
+      },
+    });
+  const removeFavorite = (folder: FavFolder, cmd: string) =>
+    edit({
+      kind: "confirm",
+      title: T.uRemoveFromFolder,
+      message: folder.name + " · " + cmd,
+      apply: () => save(folders.map((f) => (f.id === folder.id ? withoutCommand(f, cmd) : f))),
+    });
+  const removeHistory = async (id?: number) => {
+    if (pending) return;
+    setPending(true);
+    const args = { sessionId: String(sessionId) };
+    try {
+      if (id == null) await invoke("clear_history", args);
+      else if (!(await invoke<boolean>("delete_history", { ...args, id }))) throw new Error();
+      setHistory((rows) => (id == null ? [] : rows.filter((r) => r.id !== id)));
+      window.dispatchEvent(new CustomEvent("opennex-history-changed", { detail: { slot: sessionId, id } }));
+      edit(null);
+    } catch {
+      setNotice(T.hpSaveError);
+    } finally {
+      setPending(false);
+    }
+  };
 
+  const onKey = (e: React.KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || composing.current) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (pending) return;
+      if (dialog) edit(null);
+      else close();
+      return;
+    }
+    if (!dialog && current && e.target === search.current) {
+      if (matchesBinding(e.nativeEvent, bindings.paletteEdit)) {
+        e.preventDefault();
+        if (!e.repeat) editor(current.cmd);
+        return;
+      }
+      if (matchesBinding(e.nativeEvent, bindings.paletteStar)) {
+        e.preventDefault();
+        if (!e.repeat) star(current.cmd);
+        return;
+      }
+      if (matchesBinding(e.nativeEvent, bindings.paletteCopy)) {
+        if (search.current?.selectionStart !== search.current?.selectionEnd || window.getSelection()?.toString()) return;
+        e.preventDefault();
+        copy(current.cmd);
+        return;
+      }
+    }
+    if (e.key === "Tab") {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        return;
+      }
+      const root = ref.current?.querySelector("[data-history-dialog]") ?? ref.current;
+      const stops = Array.from(
+        root?.querySelectorAll<HTMLElement>(
+          "input:not([hidden]),textarea,select,button:enabled:not([tabindex='-1']),[tabindex='0']",
+        ) ?? [],
+      );
+      if (stops.length) {
+        e.preventDefault();
+        const i = stops.indexOf(document.activeElement as HTMLElement);
+        stops[(i + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+      }
+      return;
+    }
+    if (dialog || e.target !== search.current || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "PageUp" || e.key === "PageDown") {
+      e.preventDefault();
+      const stride = Math.max(1, Math.floor((list.current?.clientHeight ?? 0) / rowHeight));
+      const next = Math.max(0, Math.min(shown.length - 1, index + (e.key === "PageDown" ? stride : -stride)));
+      setSelection(shown[next]?.cmd ?? null);
+      setNotice("");
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = Math.max(0, Math.min(shown.length - 1, index + (e.key === "ArrowDown" ? 1 : -1)));
+      setSelection(shown[next]?.cmd ?? null);
+      setNotice("");
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (!e.repeat && current) insert(current.cmd);
+    }
+  };
+
+  const sources = [
+    { id: "all", label: T.hpAll, icon: FiGrid, count: matches.length },
+    { id: "history", label: T.cmdHistory, icon: FiClock, count: matches.filter((r) => r.entry).length },
+    { id: "stars", label: T.hpGlobal, icon: FiStar, count: matches.filter((r) => r.locations.length).length },
+  ];
+  const title = activeFolder?.name ?? sources.find((s) => s.id === scope)?.label ?? T.hpAll;
+  const dialogTitle =
+    dialog?.kind === "name"
+      ? dialog.folder
+        ? T.uRenameFolder
+        : T.uNewFolder
+      : dialog?.kind === "editor"
+        ? T.hpEdit
+        : dialog?.kind === "insert"
+          ? T.hpInsert
+          : dialog?.kind === "confirm" || dialog?.kind === "transfer"
+            ? dialog.title
+            : T.hpStar;
   return createPortal(
     <div
-      ref={overlayRef}
+      ref={ref}
       data-testid="history-palette"
-      className={`animate-fade-up fixed z-[9500] flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] shadow-[var(--shadow-lift)] ${
-        posStyle ? "" : "right-6 top-14"
-      }`}
-      style={posStyle}
-      onMouseDown={(e) => e.stopPropagation()}
+      role="dialog"
+      aria-label={T.openPalette}
+      className="history-pop animate-fade-up fixed"
+      onKeyDown={onKey}
+      onCompositionStart={() => {
+        composing.current = true;
+      }}
+      onCompositionEnd={() => {
+        composing.current = false;
+      }}
+      onMouseDown={(e) => {
+        e.stopPropagation();
+        // 工具按钮被点击后保留输入焦点；键盘 Tab 仍然可以访问它们。
+        if ((e.target as Element).closest("button")) e.preventDefault();
+      }}
+      onBlur={(e) => {
+        if (e.relatedTarget) return;
+        requestAnimationFrame(() => {
+          const panel = ref.current;
+          if (panel && document.activeElement === document.body) {
+            (panel.querySelector<HTMLElement>("[data-initial]") ?? search.current)?.focus();
+          }
+        });
+      }}
     >
-      {/* ── 拖拽条（仅固定模式）：拖动改变面板位置，记忆到下次 ── */}
       {!follow && (
-        <div
-          className="overlay-grip"
-          title={T.uDragPosition}
-          onMouseDown={(e) => {
-            e.stopPropagation();
-            beginOverlayDrag(e, (x, y) => {
-              const p = { x: Math.max(4, x), y: Math.max(4, y) };
-              setFixedPos(p);
-              localStorage.setItem("opennex-palette-pos", JSON.stringify(p));
-            });
-          }}
-        >
-          <svg width="22" height="6" aria-hidden="true">
-            {[3, 11, 19].map((cx) => (
-              <g key={cx}>
-                <circle cx={cx} cy="1.5" r="1.2" fill="currentColor" />
-                <circle cx={cx} cy="4.5" r="1.2" fill="currentColor" />
-              </g>
-            ))}
-          </svg>
+        <div className="overlay-grip" title={T.uDragPosition} onMouseDown={drag}>
+          <i />
         </div>
       )}
-
-      {/* ── 搜索（设计稿：⌕ 搜索历史指令…）── */}
-      <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2">
-        <svg viewBox="0 0 12 12" className="h-3 w-3 shrink-0 text-[var(--text-faint)]" aria-hidden="true">
-          <circle cx="5" cy="5" r="3.4" fill="none" stroke="currentColor" strokeWidth="1.2" />
-          <path d="M7.6 7.6L10.6 10.6" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-        </svg>
+      <div className="hp-search">
+        <FiSearch size={17} />
         <input
-          value={q}
-          onChange={(e) => { setQ(e.target.value); setSelH(0); }}
-          placeholder={T.searchPh}
-          className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]"
-          style={{ userSelect: "text" }}
-          onMouseDown={(e) => e.stopPropagation()}
+          ref={search}
+          value={query}
+          role="combobox"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={scope === "all" ? T.hpFind : title + " · " + T.searchPh}
+          aria-expanded="true"
+          aria-controls="hp-results"
+          aria-autocomplete="list"
+          aria-activedescendant={current && index >= first && index < end ? "hp-option-" + index : undefined}
+          placeholder={scope === "all" ? T.hpFind : title + " · " + T.searchPh}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setSelection(null);
+            setNotice("");
+          }}
         />
-        <button
-          title={T.uClearHistory}
-          aria-label={T.uClearHistory}
-          className="shrink-0 rounded p-1 text-[var(--text-faint)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={() => setConfirmClear(true)}
-        >
-          <FiTrash2 size={12} />
+        {query && (
+          <button
+            title={T.clear}
+            onClick={() => {
+              setQuery("");
+              selectScope(scope);
+            }}
+          >
+            <FiX />
+          </button>
+        )}
+        <span className="hp-target" title={T.uCurrentTerminal + " · " + terminalName}>
+          <FiTerminal size={14} />
+          <span>{terminalName}</span>
+        </span>
+        <button title={T.uClose} onClick={close}>
+          <FiX size={16} />
         </button>
       </div>
-
-      <div className="flex">
-      {/* ── 指令历史 ── */}
-      <div className="flex w-[300px] flex-col border-r border-[var(--border)]">
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-1.5">
-          <span className={colHeadCls("hist")}>{T.cmdHistory}</span>
-          <span className="text-[10px] text-[var(--text-faint)]">{filtered.length}</span>
-        </div>
-        <div
-          ref={(el) => (listRefs.current.hist = el)}
-          className="max-h-[320px] min-h-[140px] overflow-y-auto py-1"
-        >
-          {filtered.length === 0 ? (
-            <div className="px-4 py-6 text-center text-[12px] text-[var(--text-faint)]">{T.uNoHistory}</div>
-          ) : (
-            filtered.map((e, i) => (
-              <div
-                key={e.id}
-                draggable
-                onDragStart={(ev) => ev.dataTransfer.setData("text/opennex-cmd", e.cmd)}
-                onMouseEnter={() => { setCol("hist"); setSelH(i); }}
-                onClick={() => insert(e.cmd)}
-                className={rowCls("hist", col === "hist" && i === selH)}
-              >
-                <span className="w-5 shrink-0 text-right text-[10px] text-[var(--text-faint)]">{i + 1}</span>
-                <span className="min-w-0 flex-1 truncate">{e.cmd}</span>
-                <button
-                  className="shrink-0"
-                  title={T.uFavoriteSelected}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    let fid = activeFolder()?.id;
-                    if (!fid) {
-                      const f: FavFolder = { id: newFolderId(), name: T.uDefaultFolder, items: [] };
-                      saveFolders([...folders, f]);
-                      fid = f.id;
-                    }
-                    addCmdToFolder(fid, e.cmd);
-                  }}
-                >
-                  <FiStar
-                    size={12}
-                    className={
-                      favSet.has(e.cmd)
-                        ? "text-[var(--accent)]"
-                        : "text-[var(--text-faint)] opacity-60 transition-opacity group-hover:opacity-100 hover:text-[var(--accent)]"
-                    }
-                    style={favSet.has(e.cmd) ? { fill: "currentColor" } : undefined}
-                  />
-                </button>
-                <button
-                  className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--danger)]"
-                  title={T.uDeleteRecord}
-                  onClick={(ev) => { ev.stopPropagation(); deleteHist(e.id); }}
-                >
-                  <FiX size={12} />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-
-      {/* ── 收藏夹 ── */}
-      <div className="flex w-[170px] flex-col border-r border-[var(--border)]">
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-1.5">
-          <span className={colHeadCls("folders")}>{T.uFolders}</span>
-          <button
-            className="text-[var(--text-faint)] hover:text-[var(--accent)]"
-            title={T.uNewFolder}
-            onClick={() => {
-            setPrompt({
-              title: T.uNewFolder,
-              onOk: (v) => {
-                const name = v.trim();
-                if (name) saveFolders([...folders, { id: newFolderId(), name, items: [] }]);
-              },
-            });
-          }}
-          >
-            <FiPlus size={12} />
+      <div className="hp-tabs">
+        {sources.map(({ id, icon: Icon, label, count }) => (
+          <button key={id} data-source={id} aria-pressed={scope === id} onClick={() => selectScope(id)}>
+            <Icon />
+            {label}
+            <small>{count}</small>
           </button>
-        </div>
-        <div
-          ref={(el) => (listRefs.current.folders = el)}
-          className="max-h-[320px] min-h-[140px] overflow-y-auto py-1"
+        ))}
+        <button
+          title={T.hpManage}
+          aria-pressed={manage}
+          onClick={() => {
+            setManage(!manage);
+            selectScope(activeFolder ? "stars" : scope);
+          }}
         >
-          {folders.length === 0 ? (
-            <div className="px-3 py-6 text-center text-[11px] leading-relaxed text-[var(--text-faint)]">
-              {T.uNewFolderHint}
-              <br />
-              {T.uDragHistory}
-            </div>
-          ) : (
-            folders.map((f, i) => (
-              <div
-                key={f.id}
-                onClick={() => { setCol("folders"); setSelF(i); }}
-                onDoubleClick={() => setCol("items")}
-                onDragOver={(ev) => { ev.preventDefault(); setDragOver(f.id); }}
-                onDragLeave={() => setDragOver((d) => (d === f.id ? null : d))}
-                onDrop={(ev) => {
-                  ev.preventDefault();
-                  setDragOver(null);
-                  const cmd = ev.dataTransfer.getData("text/opennex-cmd");
-                  if (cmd) addCmdToFolder(f.id, cmd);
-                }}
-                onMouseEnter={() => { setCol("folders"); setSelF(i); }}
-                className={`group flex cursor-pointer items-center gap-2 px-3 py-1.5 text-[12px] ${
-                  dragOver === f.id
-                    ? "bg-[var(--accent-dim)] text-[var(--accent)]"
-                    : col === "folders" && i === selF
-                      ? "bg-[var(--accent-dim)] text-[var(--text)]"
-                      : "text-[var(--text-dim)]"
-                }`}
-              >
-                <FiFolder size={12} className="shrink-0 text-[var(--text-faint)]" />
-                <span className="min-w-0 flex-1 truncate">{f.name}</span>
-                <span className="shrink-0 font-mono text-[10px] text-[var(--text-faint)]">{f.items.length}</span>
-                <button
-                  className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--accent)]"
-                  title={T.rename}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    setPrompt({
-                      title: T.uRenameFolder,
-                      value: f.name,
-                      onOk: (v) => saveFolders(folders.map((x) => (x.id === f.id ? { ...x, name: v } : x))),
-                    });
-                  }}
-                >
-                  <FiEdit2 size={11} />
-                </button>
-                <button
-                  className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--danger)]"
-                  title={T.uDeleteFolder}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    saveFolders(folders.filter((x) => x.id !== f.id));
-                  }}
-                >
-                  <FiTrash2 size={11} />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
+          <FiFolder />
+          {T.uFolders}
+          <FiChevronDown />
+        </button>
       </div>
-
-      {/* ── 指令 ── */}
-      <div className="flex w-[220px] flex-col">
-        <div className="border-b border-[var(--border)] px-3 py-1.5">
-          <span className={colHeadCls("items")}>{activeFolder()?.name ?? T.uCommands}</span>
-        </div>
-        <div
-          ref={(el) => (listRefs.current.items = el)}
-          className="max-h-[320px] min-h-[140px] overflow-y-auto py-1"
-        >
-          {!activeFolder() || items.length === 0 ? (
-            <div className="px-3 py-6 text-center text-[11px] leading-relaxed text-[var(--text-faint)]">
-              {T.uOpenFolderHint}
-              <br />
-              {T.uDragToFolderHint}
-            </div>
-          ) : (
-            items.map((cmd, i) => (
-              <div
-                key={`${cmd}-${i}`}
-                onMouseEnter={() => { setCol("items"); setSelI(i); }}
-                onClick={() => insert(cmd)}
-                className={rowCls("items", col === "items" && i === selI)}
-              >
-                <span className="min-w-0 flex-1 truncate">{cmd}</span>
-                <button
-                  className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 hover:text-[var(--danger)]"
-                  title={T.uRemoveFromFolder}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    const fid = activeFolder()!.id;
-                    saveFolders(
-                      folders.map((f) =>
-                        f.id === fid ? { ...f, items: f.items.filter((_, idx) => idx !== i) } : f,
-                      ),
-                    );
-                  }}
-                >
-                  <FiX size={12} />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-      </div>
-
-      {/* ── 底部键位提示（设计稿）── */}
-      <div className="flex items-center justify-between border-t border-[var(--border)] bg-[var(--bg-panel)] px-3 py-1.5 text-[10px] text-[var(--text-faint)]">
-        <span>{T.uHistoryKeys}</span>
-        <span className="flex items-center gap-1.5">
-          <FiStar size={9} className="text-[var(--accent)]" />
-          {T.uDragHistory}
-        </span>
-      </div>
-
-      {confirmClear && (
-        <div
-          className="fixed inset-0 z-[9600] flex items-center justify-center bg-black/50"
-          onMouseDown={() => setConfirmClear(false)}
-        >
-          <div
-            className="animate-fade-up w-[360px] rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-lift)]"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="mb-2 text-[13px] font-semibold">{T.uClearHistory}</div>
-            <p className="mb-4 text-[12px] leading-relaxed text-[var(--text-dim)]">{T.uClearHistoryConfirm}</p>
-            <div className="flex justify-end gap-2">
-              <button
-                className="rounded-md border border-[var(--border)] px-3 py-1.5 text-[12px] text-[var(--text-dim)] hover:bg-[var(--bg-hover)]"
-                onClick={() => setConfirmClear(false)}
-              >
-                {T.cancel}
+      <div className="hp-body" style={{ "--hp-row": rowHeight + "px" } as React.CSSProperties}>
+        {manage && (
+          <div className="hp-side">
+            <div className="hp-section">
+              <span>{T.uFolders}</span>
+              <button title={T.uNewFolder} onClick={() => edit({ kind: "name" })}>
+                <FiPlus size={15} />
               </button>
+            </div>
+            {folders.length === 0 && (
+              <button className="hp-add" onClick={() => edit({ kind: "name" })}>
+                {T.uNewFolder}
+              </button>
+            )}
+            {folders.map((f) => (
               <button
-                className="rounded-md bg-[var(--danger)] px-3 py-1.5 text-[12px] text-white hover:opacity-90"
-                onClick={() => {
-                  invoke("clear_history", { sessionId: String(sessionId) }).catch(() => {});
-                  setHist([]);
-                  setQ("");
-                  setConfirmClear(false);
+                key={f.id}
+                data-folder={f.id}
+                title={f.name}
+                aria-pressed={scope === f.id}
+                className={dropTarget === f.id ? "is-drop" : ""}
+                onClick={() => selectScope(f.id)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDropTarget(f.id);
+                }}
+                onDragLeave={() => setDropTarget("")}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDropTarget("");
+                  const cmd = e.dataTransfer.getData("text/opennex-cmd");
+                  if (commands.some((row) => row.cmd === cmd)) addTo(f, cmd);
                 }}
               >
-                {T.clear}
+                <FiFolder />
+                <span>{f.name}</span>
+                <small>{counts.get(f.id) ?? 0}</small>
+              </button>
+            ))}
+            <div className="hp-files">
+              <input
+                hidden
+                ref={file}
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => {
+                  importFile(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+              <button onClick={() => file.current?.click()}>
+                <FiUpload />
+                {T.hpImport}
+              </button>
+              <button disabled={!folders.length} onClick={exportFile}>
+                <FiDownload />
+                {T.hpExport}
               </button>
             </div>
           </div>
+        )}
+        <div className="hp-main">
+          {(activeFolder || scope === "history") && (
+            <div className="hp-section">
+              <span aria-live="polite">
+                {title} · {shown.length}
+              </span>
+              {scope === "history" && (
+                <select
+                  value={range}
+                  aria-label={T.cmdHistory}
+                  onChange={(e) => {
+                    setHistory([]);
+                    setLoading(true);
+                    setSelection(null);
+                    setRange(e.target.value as typeof range);
+                  }}
+                >
+                  <option value="local">
+                    {T.hpLocal} · {terminalName}
+                  </option>
+                  <option value="host">
+                    {T.hpHost} · {scopes.hostLabel || T.hpMachine}
+                  </option>
+                  <option value="workspace">
+                    {T.hpSpace} · {scopes.workspace.length}
+                  </option>
+                </select>
+              )}
+              {scope === "history" && range === "local" && (
+                <button
+                  title={T.uClearHistory}
+                  disabled={!history.length}
+                  onClick={() =>
+                    edit({
+                      kind: "confirm",
+                      title: T.uClearHistory,
+                      message: T.uClearHistoryConfirm,
+                      apply: () => removeHistory(),
+                    })
+                  }
+                >
+                  <FiTrash2 />
+                  {T.clear}
+                </button>
+              )}
+              {activeFolder && (
+                <>
+                  <button title={T.uRenameFolder} onClick={() => edit({ kind: "name", folder: activeFolder })}>
+                    <FiEdit2 />
+                  </button>
+                  <button title={T.uDeleteFolder} onClick={() => removeFolder(activeFolder)}>
+                    <FiTrash2 />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {failed && (
+            <div className="hp-error" role="alert">
+              {T.hpLoadError}
+              <button
+                onClick={() => {
+                  search.current?.focus();
+                  setRevision((v) => v + 1);
+                }}
+              >
+                {T.uRetry}
+              </button>
+            </div>
+          )}
+          <div
+            id="hp-results"
+            role="listbox"
+            aria-label={title}
+            ref={list}
+            onScroll={(e) => setScroll(e.currentTarget.scrollTop)}
+          >
+            <div aria-hidden style={{ height: first * rowHeight }} />
+            {shown.slice(first, end).map(({ cmd, entry, locations, label, note }, offset) => {
+              const i = first + offset;
+              const start = needle ? cmd.toLowerCase().indexOf(needle) : -1;
+              return (
+                <div
+                  aria-posinset={i + 1}
+                  aria-setsize={shown.length}
+                  key={cmd}
+                  id={"hp-option-" + i}
+                  role="option"
+                  aria-selected={index === i}
+                  title={cmd}
+                  draggable
+                  onDragStart={(e) => e.dataTransfer.setData("text/opennex-cmd", cmd)}
+                  onDragEnd={() => setDropTarget("")}
+                  onClick={() => {
+                    setSelection(cmd);
+                    setNotice("");
+                    search.current?.focus();
+                  }}
+                  onDoubleClick={() => insert(cmd)}
+                >
+                  {locations.length ? <FiStar className="hp-star" fill="currentColor" /> : <FiTerminal />}
+                  {label && <b title={note}>{label}</b>}
+                  <code>
+                    {start < 0 ? (
+                      cmd
+                    ) : (
+                      <>
+                        {cmd.slice(0, start)}
+                        <mark>{cmd.slice(start, start + needle.length)}</mark>
+                        {cmd.slice(start + needle.length)}
+                      </>
+                    )}
+                  </code>
+                  <div
+                    className="hp-row-actions"
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  >
+                    <button tabIndex={-1} aria-label={T.hpEdit} onClick={() => editor(cmd)}>
+                      <FiEdit2 />
+                    </button>
+                    <button tabIndex={-1} aria-label={T.copy} onClick={() => copy(cmd)}>
+                      {cmd === copied ? <FiCheck /> : <FiCopy />}
+                    </button>
+                    <button tabIndex={-1} aria-label={T.hpStar} onClick={() => star(cmd)}>
+                      <FiStar fill={locations.length ? "currentColor" : "none"} />
+                    </button>
+                  </div>
+                  {entry && <small title={T.uRunCount}>×{entry.hits}</small>}
+                </div>
+              );
+            })}
+            <div aria-hidden style={{ height: (shown.length - end) * rowHeight }} />
+          </div>
+          {!current && !failed && (
+            <div className="hp-empty">
+              {loading
+                ? T.uLoading
+                : needle
+                  ? T.noResults
+                  : scope === "all" || scope === "history"
+                    ? T.historyEmpty
+                    : T.hpEmpty}
+              {needle && (
+                <button
+                  onClick={() => {
+                    setQuery("");
+                    selectScope(scope);
+                  }}
+                >
+                  {T.clear}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+      {current && (overflow || current.note || unsafeCommand(current.cmd)) && (
+        <div className="hp-preview">
+          <code key={current.cmd} tabIndex={0}>
+            {current.cmd}
+          </code>
+          {current.note && <span>{current.note}</span>}
         </div>
       )}
-
-      {prompt && (
-        <PromptDialog
-          title={prompt.title}
-          defaultValue={prompt.value}
-          onOk={(v) => {
-            const fn = prompt.onOk;
-            setPrompt(null);
-            fn(v);
+      <div className="hp-footer">
+        {notice && !dialog ? (
+          <span role="alert" title={notice}>
+            {notice}
+          </span>
+        ) : (
+          <span>
+            <kbd>↑↓</kbd>
+            {T.hpSelect}
+            <kbd>{bindings.paletteEdit}</kbd>
+            {T.hpEdit}
+            <kbd>Esc</kbd>
+            {T.uClose}
+          </span>
+        )}
+        {undo && !notice && (
+          <button className="hp-undo" onClick={() => save(undo.before, false, undo.after)}>
+            {T.hpUndo}
+          </button>
+        )}
+        {current && (
+          <div className="hp-tools">
+            <button title={T.hpEdit} onClick={() => editor(current.cmd)}>
+              <FiEdit2 />
+            </button>
+            <button
+              title={T.copy}
+              aria-keyshortcuts={bindings.paletteCopy.replace("Ctrl", "Control")}
+              onClick={() => copy(current.cmd)}
+            >
+              {copied === current.cmd ? <FiCheck /> : <FiCopy />}
+            </button>
+            <button
+              aria-keyshortcuts={bindings.paletteStar.replace("Ctrl", "Control")}
+              title={current.locations.length ? T.hpUnstar : T.hpStar}
+              aria-pressed={!!current.locations.length}
+              onClick={() => star(current.cmd)}
+            >
+              <FiStar fill={current.locations.length ? "currentColor" : "none"} />
+            </button>
+            <button title={T.uFolders} onClick={() => edit({ kind: "save", cmd: current.cmd })}>
+              <FiChevronDown />
+            </button>
+            {activeFolder ? (
+              <button title={T.uRemoveFromFolder} onClick={() => removeFavorite(activeFolder, current.cmd)}>
+                <FiX />
+              </button>
+            ) : (
+              current.entry &&
+              scope !== "stars" &&
+              range === "local" && (
+                <button
+                  title={T.uDeleteRecord}
+                  onClick={() =>
+                    edit({
+                      kind: "confirm",
+                      title: T.uDeleteRecord,
+                      message: current.cmd,
+                      apply: () => removeHistory(current.entry!.id),
+                    })
+                  }
+                >
+                  <FiTrash2 />
+                </button>
+              )
+            )}
+          </div>
+        )}
+        <button
+          className="hp-insert"
+          disabled={!current || pending}
+          title={T.hpNote}
+          onClick={() => current && (unsafeCommand(current.cmd) ? copy(current.cmd) : insert(current.cmd))}
+        >
+          {current && unsafeCommand(current.cmd) ? T.hpCopyOnly : T.hpOnly}
+          <FiCornerDownLeft />
+        </button>
+      </div>
+      {dialog && (
+        <div
+          className="hp-shade"
+          onMouseDown={(e) => {
+            if (!pending && e.target === e.currentTarget) edit(null);
           }}
-          onCancel={() => setPrompt(null)}
-        />
+        >
+          <section
+            data-history-dialog
+            role={dialog.kind === "confirm" ? "alertdialog" : "dialog"}
+            aria-label={dialogTitle}
+            aria-modal="true"
+          >
+            <strong>{dialogTitle}</strong>
+            {dialog.kind === "name" && (
+              <input
+                data-initial
+                className="dialog-input"
+                value={name}
+                aria-label={T.uFolderName}
+                placeholder={T.uFolderName}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setNotice("");
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !composing.current &&
+                    !e.nativeEvent.isComposing &&
+                    e.nativeEvent.keyCode !== 229
+                  ) {
+                    e.preventDefault();
+                    submitName();
+                  }
+                }}
+              />
+            )}
+            {(dialog.kind === "confirm" || dialog.kind === "transfer") && <p>{dialog.message}</p>}
+            {dialog.kind === "insert" && (
+              <>
+                <p>{dialog.reason === "append" ? T.hpAppend : T.hpRemote}</p>
+                <code>{dialog.cmd}</code>
+              </>
+            )}
+            {dialog.kind === "editor" && (
+              <>
+                <textarea
+                  data-initial
+                  className="dialog-input"
+                  value={draft.cmd}
+                  aria-label={T.hpEdit}
+                  spellCheck={false}
+                  onChange={(e) => setDraft({ ...draft, cmd: e.target.value })}
+                />
+                <div className="hp-meta">
+                  <input
+                    className="dialog-input"
+                    placeholder={T.hpLabel}
+                    value={draft.label}
+                    onChange={(e) => setDraft({ ...draft, label: e.target.value })}
+                  />
+                  <input
+                    className="dialog-input"
+                    placeholder={T.hpMemo}
+                    value={draft.note}
+                    onChange={(e) => setDraft({ ...draft, note: e.target.value })}
+                  />
+                </div>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draft.template}
+                    onChange={(e) => setDraft({ ...draft, template: e.target.checked })}
+                  />{" "}
+                  {T.hpTemplate} <code>{"{host} {port}"}</code>
+                </label>
+                {params.map((k) => (
+                  <label key={k}>
+                    {k}
+                    <input
+                      className="dialog-input"
+                      autoComplete="off"
+                      value={values.get(k) ?? ""}
+                      onChange={(e) => setValues(new Map(values).set(k, e.target.value))}
+                    />
+                  </label>
+                ))}
+                {params.length > 0 && <code>{resolved}</code>}
+              </>
+            )}
+            {dialog.kind === "save" && (
+              <div className="hp-destinations">
+                {folders.map((f) => {
+                  const saved = f.items.includes(dialog.cmd);
+                  return (
+                    <button
+                      key={f.id}
+                      aria-pressed={saved}
+                      title={saved ? T.uRemoveFromFolder : T.hpStar}
+                      onClick={() => (saved ? removeFavorite(f, dialog.cmd) : addTo(f, dialog.cmd))}
+                    >
+                      <FiFolder />
+                      {f.name}
+                      {saved && <FiCheck />}
+                    </button>
+                  );
+                })}
+                <button onClick={() => edit({ kind: "name", cmd: dialog.cmd })}>
+                  <FiPlus />
+                  {T.uNewFolder}
+                </button>
+              </div>
+            )}
+            {notice && <span role="alert">{notice}</span>}
+            <div className="hp-actions">
+              <button data-initial={dialog.kind !== "name" || undefined} disabled={pending} onClick={() => edit(null)}>
+                {T.cancel}
+              </button>
+              {dialog.kind === "editor" && (
+                <>
+                  <button disabled={incomplete} onClick={() => copy(resolved)}>
+                    {T.copy}
+                  </button>
+                  <button disabled={!draft.cmd.trim() || pending} onClick={saveDraft}>
+                    {T.hpStar}
+                  </button>
+                  <button
+                    className="hp-insert"
+                    disabled={incomplete || unsafeCommand(resolved)}
+                    onClick={() => insert(resolved)}
+                  >
+                    {T.hpInsert}
+                  </button>
+                </>
+              )}
+              {dialog.kind === "transfer" && (
+                <button className="hp-insert" disabled={pending} onClick={dialog.apply}>
+                  {T.ok}
+                </button>
+              )}
+              {dialog.kind === "insert" && (
+                <button className="hp-insert" onClick={() => insert(dialog.cmd, dialog.reason)}>
+                  {T.hpInsert}
+                </button>
+              )}
+              {dialog.kind === "name" && (
+                <button className="hp-insert" disabled={!name.trim()} onClick={submitName}>
+                  {T.save}
+                </button>
+              )}
+              {dialog.kind === "confirm" && (
+                <button className="hp-delete" disabled={pending} onClick={dialog.apply}>
+                  {T.ok}
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
       )}
     </div>,
     document.body,

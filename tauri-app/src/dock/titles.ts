@@ -6,7 +6,7 @@ export function panelTitles(lang: Lang): Record<string, string> {
   return {
     nav: T.navPanel, term: T.cTerminalArea, terminal: T.cTerminalArea,
     ssh: T.ssh, history: T.history, ai: T.ai, settings: T.settings,
-    remote: `${T.menuRemote} · ${T.lan}`, "remote-wan": `${T.menuRemote} · ${T.wan}`,
+    remote: T.menuRemote, "remote-wan": `${T.menuRemote} · ${T.wan}`,
     update: T.updateCheck, favorites: T.favorites, monitor: T.monitor,
     sysmon: T.sysmon, "quick-settings": T.quickSettings, about: T.about, tutorial: T.tutorial,
   };

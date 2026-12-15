@@ -66,7 +66,7 @@ async function run(follow) {
       hasGrip: !!p?.querySelector(".overlay-grip"),
       rect: r ? { left: Math.round(r.left), top: Math.round(r.top) } : null,
       caretX: e ? Math.round(e.host.left + e.x * zoom) : null,
-      caretBottom: e ? Math.round(e.host.top + (e.y + 1) * (e.h || 20) * zoom) : null,
+      caretBottom: e ? Math.round(e.host.top + (e.y + (e.h || 20)) * zoom) : null,
     };
   });
   await b.close();
@@ -102,7 +102,7 @@ console.log("[跟随关 palette]", JSON.stringify(off.palette));
     // 保留上一步写入的 suggest-pos / palette-pos（模拟"下次调出"）
   });
   const page = await ctx.newPage();
-  await page.goto(`http://localhost:${HP}/test-cursor.html`);
+  await page.goto(`http://localhost:${HP}/test-cursor.html?follow=0`);
   await page.waitForTimeout(8000);
 
   // 自动补全: 拖拽顶部拖拽条 → Esc → 重新输入 → 位置应保持

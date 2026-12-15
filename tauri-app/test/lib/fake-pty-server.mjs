@@ -312,6 +312,10 @@ export function startFakePtyServer({
         msgs: (id) => sess(id).msgs,
         line: (id) => sess(id).line,
         mode: (id) => sess(id).mode,
+        notifyHistory: (id) => {
+          const message = frame(0x1, Buffer.from(JSON.stringify({ type: "historyRecorded" })));
+          for (const socket of sess(id).sockets) socket.write(message);
+        },
         fgName: (id, name) => setFgName(sess(id), name),
         scrollbackHead: (id) => sess(id).scrollback.subarray(0, 40).toString("latin1"),
         /** 丢弃会话(下一轮从全新状态开始)。 */

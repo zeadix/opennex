@@ -14,7 +14,7 @@ export interface ShellUiState {
   navWidth: number;
 }
 
-const DEFAULTS: ShellUiState = { navOpen: true, navWidth: 200 };
+const DEFAULTS: ShellUiState = { navOpen: true, navWidth: 192 };
 
 export function loadShellState(): ShellUiState {
   try {

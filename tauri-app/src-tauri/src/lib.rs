@@ -6,6 +6,7 @@
 //! parsing here, minimal latency, no per-cell serialization.
 
 mod activity;
+mod command_result;
 mod platform;
 mod resources;
 
@@ -73,6 +74,7 @@ struct PtyFlags {
     update: Mutex<()>,
     alt_screen: std::sync::atomic::AtomicBool,
     shell_fg: std::sync::atomic::AtomicBool,
+    private_input: std::sync::atomic::AtomicBool,
     /// 稳定前台程序名(标签自动命名);空串 = 无。
     fg_name: Mutex<String>,
     /// 状态变化推给所有已连接的前端。
@@ -86,6 +88,7 @@ impl Default for PtyFlags {
             update: Mutex::new(()),
             alt_screen: std::sync::atomic::AtomicBool::new(false),
             shell_fg: std::sync::atomic::AtomicBool::new(true),
+            private_input: std::sync::atomic::AtomicBool::new(false),
             fg_name: Mutex::new(String::new()),
             tx,
         }
@@ -101,7 +104,7 @@ impl PtyFlags {
         use std::sync::atomic::Ordering::Relaxed;
         PtyState {
             alt_screen: self.alt_screen.load(Relaxed),
-            shell_foreground: self.shell_fg.load(Relaxed),
+            shell_foreground: self.shell_fg.load(Relaxed) && !self.private_input.load(Relaxed),
             fg_name: self.fg_name.lock().unwrap().clone(),
         }
     }
@@ -109,7 +112,16 @@ impl PtyFlags {
     /// 是否正对着 shell 提示符(热路径:无锁读)。
     fn at_prompt(&self) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        self.shell_fg.load(Relaxed) && !self.alt_screen.load(Relaxed)
+        self.shell_fg.load(Relaxed)
+            && !self.alt_screen.load(Relaxed)
+            && !self.private_input.load(Relaxed)
+    }
+
+    fn set_private_input(&self, v: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.private_input.load(Relaxed) != v {
+            self.change(|f| f.private_input.store(v, Relaxed));
+        }
     }
 
     fn set_alt_screen(&self, v: bool) {
@@ -273,6 +285,7 @@ struct PtySession {
     /// 前台状态(见 [`PtyState`]):输出泵写备用屏幕标志,前台轮询写
     /// shell 是否在前台;输入路径无锁读,变化时推给已连接的前端。
     flags: Arc<PtyFlags>,
+    capture: Arc<command_result::Capture>,
     writer: Mutex<Box<dyn std::io::Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
@@ -329,13 +342,7 @@ struct AppState {
 
 static WS_PORT: OnceLock<u16> = OnceLock::new();
 
-/// Random gate for the remote-control endpoints: the WS server must bind
-/// 0.0.0.0 for LAN/WAN access, so every session-driving request must
-/// carry this token (?k=...) from the QR'd URL.
-static REMOTE_TOKEN: OnceLock<String> = OnceLock::new();
-fn remote_token() -> &'static str {
-    REMOTE_TOKEN.get().map(|s| s.as_str()).unwrap_or("")
-}
+mod sharing;
 
 /// Local remote-server port for the tunnel module (0 until the server
 /// is up — callers treat that as "not ready").
@@ -367,6 +374,8 @@ struct HistEntry {
     id: u64,
     cmd: String,
     hits: u32,
+    #[serde(default)]
+    used_at: u64,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -402,44 +411,103 @@ fn history_cap() -> usize {
 /// 历史指令落盘路径(setup 时解析;测试环境未设置 → 持久化 no-op)。
 static HISTORY_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
 
+// 只排队一次唤醒。工作线程拿最新快照，所有写入遵循 history → PERSIST_SERIAL
+// 的锁顺序，退出和显式删除也不会被早期快照覆盖。
 static PERSIST_SERIAL: Mutex<()> = Mutex::new(());
+static PERSIST_QUEUE: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
 
-/// 历史指令写盘:临时文件 + rename 原子替换。
-/// 【在后台线程执行】——序列化+写盘曾在输入回车路径上同步执行,
-/// 磁盘繁忙时每次回车加重数十毫秒延迟。调用方只付一次快照 clone。
-fn persist_history_snapshot(store: &HistoryStore) {
+fn write_history(store: &HistoryStore) -> Result<(), String> {
     let Some(path) = HISTORY_PATH.get() else {
-        return;
+        return Ok(());
     };
-    let snapshot = store.clone();
-    let path = path.clone();
-    std::thread::spawn(move || {
-        let _serial = PERSIST_SERIAL.lock().unwrap();
-        if let Ok(json) = serde_json::to_string(&snapshot) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
-        }
-    });
+    write_history_file(path, store)
 }
 
-/// 退出前的同步落盘(兜底最后几条,避免后台线程被退出打断)。
-fn persist_history_now() {
-    let Some(path) = HISTORY_PATH.get() else {
-        return;
-    };
-    let json = {
-        let store = history().lock().unwrap();
-        match serde_json::to_string(&*store) {
-            Ok(j) => j,
-            Err(_) => return,
-        }
-    };
+fn write_history_file(path: &std::path::Path, store: &HistoryStore) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+    let data = serde_json::to_vec(store).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, data)
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .map_err(|e| e.to_string())
+}
+
+fn persist_history_snapshot() {
+    if HISTORY_PATH.get().is_none() {
+        return;
     }
+    let tx = PERSIST_QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                persist_history_now();
+            }
+        });
+        tx
+    });
+    let _ = tx.try_send(());
+}
+
+fn persist_history_now() {
+    let store = history().lock().unwrap();
+    let _serial = PERSIST_SERIAL.lock().unwrap();
+    let snapshot = store.clone();
+    drop(store);
+    if let Err(err) = write_history(&snapshot) {
+        eprintln!("history write failed: {err}");
+    }
+}
+
+fn change_history(change: impl FnOnce(&mut HistoryStore) -> bool) -> Result<bool, String> {
+    let mut store = history().lock().unwrap();
+    let mut next = store.clone();
+    if !change(&mut next) {
+        return Ok(false);
+    }
+    let _serial = PERSIST_SERIAL.lock().unwrap();
+    write_history(&next)?;
+    *store = next;
+    Ok(true)
+}
+
+// 常见凭据不进历史。前导空格允许用户主动跳过一行。
+fn private_command(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let text = lower.as_str();
+    line.starts_with(' ')
+        || line.len() > 16384
+        || [
+            "password",
+            "passwd",
+            "passphrase",
+            "secret",
+            "token",
+            "api_key",
+            "apikey",
+            "api-key",
+            "authorization:",
+            "bearer ",
+            "private key",
+            "access_key",
+            "credential",
+            "sshpass ",
+            "ghp_",
+            "github_pat_",
+            "sk-live-",
+            "sk-proj-",
+            "akia",
+            "xoxb-",
+            "curl -u ",
+            "docker login",
+            "mysql -p",
+            "redis-cli -a ",
+            "pwd=",
+        ]
+        .iter()
+        .any(|part| text.contains(part))
+        || text.split_whitespace().any(|arg| {
+            arg.split_once("://")
+                .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or("").contains('@'))
+        })
 }
 
 /// 启动时恢复历史指令(setup 调用一次)。
@@ -453,6 +521,7 @@ fn load_history_from_disk() {
     if let Ok(mut store) = serde_json::from_str::<HistoryStore>(&raw) {
         for h in store.sessions.values_mut() {
             h.cap = h.cap.clamp(10, 10_000);
+            h.entries.retain(|e| !private_command(&e.cmd));
             h.entries.truncate(h.cap);
         }
         *history().lock().unwrap() = store;
@@ -461,9 +530,12 @@ fn load_history_from_disk() {
 
 impl HistoryStore {
     fn record(&mut self, session_id: &str, line: String) {
+        if private_command(&line) {
+            return;
+        }
         let hist = self.sessions.entry(session_id.to_string()).or_default();
         hist.cap = history_cap();
-        let entry = if let Some(pos) = hist.entries.iter().position(|e| e.cmd == line) {
+        let mut entry = if let Some(pos) = hist.entries.iter().position(|e| e.cmd == line) {
             let mut entry = hist.entries.remove(pos);
             entry.hits = entry.hits.saturating_add(1);
             entry
@@ -473,11 +545,13 @@ impl HistoryStore {
                 id: self.next_id,
                 cmd: line,
                 hits: 1,
+                used_at: 0,
             }
         };
+        entry.used_at = unix_ms();
         hist.entries.insert(0, entry);
         hist.entries.truncate(hist.cap);
-        persist_history_snapshot(self);
+        persist_history_snapshot();
     }
 
     fn get(&self, session_id: &str) -> &[HistEntry] {
@@ -494,9 +568,7 @@ impl HistoryStore {
         let before = hist.entries.len();
         hist.entries.retain(|e| e.id != id);
         let changed = hist.entries.len() != before;
-        if changed {
-            persist_history_snapshot(self);
-        }
+
         changed
     }
 
@@ -509,20 +581,19 @@ impl HistoryStore {
             hist.cap = cap;
             hist.entries.truncate(hist.cap);
         }
-        persist_history_snapshot(self);
+        persist_history_snapshot();
     }
 
     /// 关闭终端 = 该终端的历史一并删除(用户语义)。
     fn remove_session(&mut self, session_id: &str) {
         if self.sessions.remove(session_id).is_some() {
-            persist_history_snapshot(self);
+            persist_history_snapshot();
         }
     }
 
     fn clear(&mut self, session_id: &str) {
         if let Some(hist) = self.sessions.get_mut(session_id) {
-            hist.entries.clear(); // Keep this terminal's configured capacity.
-            persist_history_snapshot(self);
+            hist.entries.clear();
         }
     }
 }
@@ -532,38 +603,48 @@ fn history() -> &'static Mutex<HistoryStore> {
     HISTORY.get_or_init(|| Mutex::new(HistoryStore::default()))
 }
 
+#[derive(Default)]
 struct LineBuf {
+    skip: bool,
     bytes: Vec<u8>,
 }
 impl LineBuf {
-    fn new() -> Self {
-        Self { bytes: Vec::new() }
-    }
     /// 备用屏幕期间丢弃累积(那期间的回车不是 shell 指令)
     fn clear(&mut self) {
+        self.skip = false;
         self.bytes.clear();
     }
     /// Feed raw input bytes; returns completed lines (utf8-lossy, trimmed).
     fn feed(&mut self, input: &[u8]) -> Vec<String> {
         let mut lines = Vec::new();
         for &b in input {
+            if self.skip {
+                if matches!(b, b'\r' | b'\n' | 0x03 | 0x15) {
+                    self.clear();
+                }
+                continue;
+            }
             match b {
                 b'\r' | b'\n' => {
                     if !self.bytes.is_empty() {
-                        let line = String::from_utf8_lossy(&self.bytes).trim().to_string();
+                        let line = String::from_utf8_lossy(&self.bytes).trim_end().to_string();
                         self.bytes.clear();
                         if !line.is_empty() {
                             lines.push(line);
                         }
                     }
                 }
-                0x7f | 0x08 => {
-                    self.bytes.pop();
+                0x7f | 0x08 => while self.bytes.pop().is_some_and(|b| b & 0xc0 == 0x80) {},
+                0x03 | 0x04 | 0x15 => self.clear(),
+                // 无法重建光标编辑、粘贴定界或超长行时，跳过整行，避免只记下凭据后缀。
+                0x1b | 0x09 => {
+                    self.clear();
+                    self.skip = true;
                 }
-                0x03 | 0x04 => {
-                    self.bytes.clear();
+                _ if self.bytes.len() >= 16384 => {
+                    self.clear();
+                    self.skip = true;
                 }
-                0x1b => self.bytes.clear(),
                 b if b < 0x20 => {}
                 _ => self.bytes.push(b),
             }
@@ -572,8 +653,12 @@ impl LineBuf {
     }
 }
 
-fn record_line(session_id: &str, line: String) {
+fn record_line(session_id: &str, line: String, capture: &command_result::Capture) {
+    if private_command(&line) {
+        return;
+    }
     history().lock().unwrap().record(session_id, line);
+    capture.changed.send_replace(());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -599,21 +684,16 @@ fn spawn_pty(
         .map_err(|e| format!("openpty: {e}"))?;
     // 默认 shell 的解析规则只此一处(见 platform::resolve_default_shell)。
     let default_shell = platform::resolve_default_shell(shell.as_deref());
-    let mut cmd = match &command {
-        Some(args) if !args.is_empty() => CommandBuilder::new(&args[0]),
-        _ => CommandBuilder::new(&default_shell),
+    let (program, args) = match command.as_deref() {
+        Some([program, args @ ..]) => (program.as_str(), args.to_vec()),
+        _ => (default_shell.as_str(), platform::shell_args(&default_shell)),
     };
-    if let Some(args) = &command {
-        for a in args.iter().skip(1) {
-            cmd.arg(a);
-        }
-    } else {
-        // 登录 shell 参数是 Unix 的惯例——但只给认得它的 shell(bash/zsh/fish…
-        // 都收 -l;elvish、PowerShell 不认,带了就直接退出)。
-        for a in platform::shell_args(&default_shell) {
-            cmd.arg(a);
-        }
+    let mut cmd = CommandBuilder::new(program);
+    for arg in &args {
+        cmd.arg(arg);
     }
+    let (capture, marker) = command_result::Capture::install(&mut cmd, program, &args);
+    let capture = Arc::new(capture);
     // Restored per-terminal working directory (workspace path memory);
     // silently fall back to the user's home directory when the dir no longer
     // exists. (Windows 的 GUI 进程里没有 HOME:以前会落到盘符根目录。)
@@ -656,6 +736,7 @@ fn spawn_pty(
             id: session_id.clone(),
             exit_status: exit_status.clone(),
             flags: flags.clone(),
+            capture: capture.clone(),
             writer: Mutex::new(
                 pair.master
                     .take_writer()
@@ -683,12 +764,14 @@ fn spawn_pty(
             scrollback,
             s.kill.clone(),
             s.last_activity_ms.clone(),
+            Some((&s.id, &capture, marker)),
         );
     });
     // Waiter thread: reap the child on exit and record its status
     // (exit code / signal) for the EOF sentinel.
     std::thread::spawn(move || {
         let st = child.wait();
+        sharing::end_if_shared(&session_id);
         // portable_pty 的 signal 字段私有:非成功一律报 exit_code
         *st_ref.lock().unwrap() = Some(match &st {
             Ok(s) if s.success() => "exit 0".to_string(),
@@ -865,6 +948,35 @@ fn spawn_fg_poller(sessions: Arc<SessionMap>) {
     });
 }
 
+// 远程 SSH 的子进程对本地进程组不可见。只检查最后一行的有界尾部，
+// 识别常见的口令提示。避免把输出内容写到日志或历史。
+fn private_prompt(bytes: &[u8]) -> bool {
+    let tail = &bytes[bytes.len().saturating_sub(256)..];
+    let last = tail.rsplit(|&b| b == b'\n').next().unwrap_or_default();
+    if !last.contains(&b':') && !last.contains(&0xef) {
+        return false;
+    }
+    let lower = String::from_utf8_lossy(last).to_ascii_lowercase();
+    let text = lower.trim_end();
+    (text.ends_with(':') || text.ends_with('：'))
+        && [
+            "password",
+            "passphrase",
+            "verification code",
+            "one-time code",
+            "enter pin",
+            "密码",
+            "口令",
+            "密碼",
+            "验证码",
+            "パスワード",
+            "passwort",
+            "mot de passe",
+        ]
+        .iter()
+        .any(|key| text.contains(key))
+}
+
 /// Blocking PTY -> broadcast pump, run once per session on a worker
 /// thread. Every chunk appends to the scrollback tail and fans out to
 /// all currently-attached WebSockets.
@@ -876,6 +988,7 @@ fn pump_reader(
     scrollback: Arc<Mutex<Vec<u8>>>,
     kill: Arc<Mutex<bool>>,
     activity: Arc<AtomicU64>,
+    mut completion: Option<(&str, &command_result::Capture, command_result::Marker)>,
 ) {
     let mut buf = [0u8; 65536];
     let mut scanner = AltScreenScanner::new();
@@ -887,7 +1000,20 @@ fn pump_reader(
             Ok(0) => break,
             Ok(n) => {
                 activity::record_output(&activity, unix_ms());
-                let chunk = buf[..n].to_vec();
+                let chunk = if let Some((id, capture, marker)) = &mut completion {
+                    marker.filter(&buf[..n], |success| {
+                        let mut input = capture.input.lock().unwrap();
+                        if let Some(line) = input.finish(success) {
+                            record_line(id, line, capture);
+                        }
+                    })
+                } else {
+                    buf[..n].to_vec()
+                };
+                if chunk.is_empty() {
+                    continue;
+                }
+
                 // 备用屏幕进/出(1049/1047/47):流式扫描,状态跨块保留
                 if let Some(v) = scanner.feed(&chunk) {
                     flags.set_alt_screen(v);
@@ -895,6 +1021,7 @@ fn pump_reader(
                 {
                     let mut sb = scrollback.lock().unwrap();
                     sb.extend_from_slice(&chunk);
+                    flags.set_private_input(private_prompt(&sb));
                     let len = sb.len();
                     if len > SCROLLBACK_CAP {
                         sb.drain(..len - SCROLLBACK_CAP);
@@ -950,6 +1077,7 @@ mod startup_activity_tests {
             scrollback.clone(),
             Arc::new(Mutex::new(false)),
             activity.clone(),
+            None,
         );
         assert_eq!(activity.load(Ordering::Relaxed), 0);
         assert_eq!(*scrollback.lock().unwrap(), prompt);
@@ -957,7 +1085,7 @@ mod startup_activity_tests {
     }
 }
 
-async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: String) {
+async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: String, readonly: bool) {
     let Some(session) = sessions.get(&sid) else {
         let _ = socket
             .send(Message::Text(
@@ -967,7 +1095,7 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
         return;
     };
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let line_buf = Arc::new(Mutex::new(LineBuf::new()));
+    let mut recorded = session.capture.changed.subscribe();
     // 前台状态订阅:先订阅、后发当前快照——期间的变化会经订阅送达,
     // 重复的帧是幂等的,两次之间的变化不会漏。
     let mut state_rx = session.flags.tx.subscribe();
@@ -1025,6 +1153,9 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
                     None => break,
                 }
             }
+            Ok(()) = recorded.changed() => {
+                if socket.send(Message::Text(r#"{"type":"historyRecorded"}"#.into())).await.is_err(){break;}
+            }
             st = state_rx.recv() => {
                 let st = match st {
                     Ok(st) => st,
@@ -1039,6 +1170,7 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
             maybe_msg = socket.recv() => {
                 match maybe_msg {
                     Some(Ok(Message::Text(text))) => {
+                        if readonly {continue;}
                         // Control messages: {"type":"resize","cols":N,"rows":N}
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                             if v["type"] == "resize" {
@@ -1051,6 +1183,7 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
                         }
                     }
                     Some(Ok(Message::Binary(bytes))) => {
+                        if readonly {continue;}
                         // Only a CONFIRMED line counts as activity for the
                         // busy indicator: typing alone (chars flowing into
                         // readline) is not "busy" until Enter commits it.
@@ -1064,21 +1197,16 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
                                 .last_activity_ms
                                 .store(unix_ms(), std::sync::atomic::Ordering::Relaxed);
                         }
-                        // 只在 shell 提示符下记录指令:全屏 TUI 里的对话、
-                        // 子程序(REPL 等)里的输入都不是 shell 指令——不进
-                        // 历史,也不累积行缓冲。记录发生在写给 PTY 之前,
-                        // 所以「启动子程序的那一行」仍按提示符状态记录。
-                        if session.flags.at_prompt() {
-                            for line in line_buf.lock().unwrap().feed(&bytes) {
-                                record_line(&session.id, line);
-                            }
-                        } else {
-                            line_buf.lock().unwrap().clear();
-                        }
-                        if session.writer.lock().unwrap().write_all(&bytes).is_err() {
+                        // 多个连接共享同一条 PTY 的输入状态。先登记候选，再写入，
+                        // 避免快速命令的结果先到。写入期间不持有输入锁。
+                        let mut writer=session.writer.lock().unwrap();
+                        session.capture.input.lock().unwrap().submit(&bytes,session.flags.at_prompt(),|line|{
+                            record_line(&session.id,line,&session.capture);
+                        });
+                        if writer.write_all(&bytes).is_err() {
                             break;
                         }
-                        let _ = session.writer.lock().unwrap().flush();
+                        let _ = writer.flush();
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     _ => {}
@@ -1099,18 +1227,26 @@ async fn ws_handler(
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     State(sessions): State<Arc<SessionMap>>,
 ) -> axum::response::Response {
-    // Loopback (the app itself) is trusted; remote clients need the token.
-    let loopback = addr.ip().is_loopback();
-    if !loopback && q.get("k").map(|x| x.as_str()) != Some(remote_token()) {
+    let Some(sid) = q.get("session").cloned() else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    if addr.ip().is_loopback()
+        && q.get("desktop").map(String::as_str) == Some(sharing::desktop_key())
+    {
+        return ws.on_upgrade(move |socket| session_ws(socket, sessions, sid, false));
+    }
+    let Some((readonly, mut lifetime)) =
+        sharing::authorize(q.get("k").map_or("", String::as_str), &sid)
+    else {
         return axum::http::StatusCode::UNAUTHORIZED.into_response();
-    }
-    match q.get("session") {
-        Some(sid) => {
-            let sid = sid.clone();
-            ws.on_upgrade(move |socket| session_ws(socket, sessions, sid))
+    };
+    ws.on_upgrade(move |socket| async move {
+        tokio::select! {
+            biased;
+            _=lifetime.changed()=>{},
+            _=session_ws(socket,sessions,sid,readonly)=>{},
         }
-        None => axum::http::StatusCode::NOT_FOUND.into_response(),
-    }
+    })
 }
 
 /// Bare tunnel URL (/) → the remote page, preserving the access token.
@@ -1131,11 +1267,14 @@ async fn remote_sessions(
     Query(q): Query<HashMap<String, String>>,
     State(sessions): State<Arc<SessionMap>>,
 ) -> Response {
-    if q.get("k").map(|x| x.as_str()) != Some(remote_token()) {
-        return axum::http::StatusCode::UNAUTHORIZED.into_response();
+    match sharing::sessions(q.get("k").map_or("", String::as_str), &sessions) {
+        Some(value) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(value),
+        )
+            .into_response(),
+        None => axum::http::StatusCode::UNAUTHORIZED.into_response(),
     }
-    let names = sessions.names();
-    Json(json!({ "sessions": names })).into_response()
 }
 
 async fn spawn_ws_server(sessions: Arc<SessionMap>) {
@@ -1150,7 +1289,11 @@ async fn spawn_ws_server(sessions: Arc<SessionMap>) {
         .route(
             "/remote",
             get(|| async {
-                Html(String::from_utf8_lossy(REMOTE_HTML).into_owned()).into_response()
+                (
+                    [(axum::http::header::CACHE_CONTROL, "no-store")],
+                    Html(String::from_utf8_lossy(REMOTE_HTML).into_owned()),
+                )
+                    .into_response()
             }),
         )
         .route(
@@ -1297,7 +1440,7 @@ fn start_terminal_blocking(
         }
         let ws_port = wait_ws_port();
         return Ok(
-            json!({ "session": session_id, "wsPort": ws_port, "name": display_name, "shell": shell_stem }),
+            json!({ "session": session_id, "wsPort": ws_port, "desktopKey":sharing::desktop_key(), "name": display_name, "shell": shell_stem }),
         );
     }
     spawn_pty(
@@ -1313,7 +1456,7 @@ fn start_terminal_blocking(
     )?;
     let ws_port = wait_ws_port();
     Ok(
-        json!({ "session": session_id, "wsPort": ws_port, "name": display_name, "shell": shell_stem }),
+        json!({ "session": session_id, "wsPort": ws_port, "desktopKey":sharing::desktop_key(), "name": display_name, "shell": shell_stem }),
     )
 }
 
@@ -1322,9 +1465,11 @@ fn start_terminal_blocking(
 #[tauri::command]
 fn close_session(state: tauri::State<AppState>, session_id: String) -> Result<(), String> {
     if let Some(s) = state.sessions.get(&session_id) {
+        s.capture.input.lock().unwrap().close();
         *s.kill.lock().unwrap() = true;
         let _ = s.killer.lock().unwrap().kill();
     }
+    sharing::end_if_shared(&session_id);
     state.sessions.remove(&session_id);
     // 关闭终端 = 该终端的历史一并删除(每终端一份历史)。
     history().lock().unwrap().remove_session(&session_id);
@@ -1369,17 +1514,6 @@ async fn list_path_commands() -> Result<Vec<String>, String> {
 }
 
 /// Remote-control endpoint info for the in-app QR view.
-#[tauri::command]
-fn remote_info() -> serde_json::Value {
-    let port = WS_PORT.get().copied().unwrap_or(0);
-    let ip = lan_ipv4().unwrap_or_else(|| "127.0.0.1".into());
-    json!({
-        "url": format!("http://{ip}:{port}/remote?k={}", remote_token()),
-        "lanIp": ip,
-        "port": port
-    })
-}
-
 /// Three-level resource sampling for the 系统资源 panel: focused
 /// terminal, active workspace, and GLOBAL = every terminal across all
 /// workspaces (sum of each session's shell tree). The UI itself
@@ -1465,14 +1599,14 @@ fn get_history(session_id: String) -> Vec<serde_json::Value> {
         .unwrap()
         .get(&session_id)
         .iter()
-        .map(|e| json!({ "id": e.id, "cmd": e.cmd, "hits": e.hits }))
+        .map(|e| json!({ "id": e.id, "cmd": e.cmd, "hits": e.hits, "usedAt": e.used_at }))
         .collect()
 }
 
 /// Delete only a record belonging to the requested workspace.
 #[tauri::command]
-fn delete_history(session_id: String, id: u64) -> bool {
-    history().lock().unwrap().delete(&session_id, id)
+fn delete_history(session_id: String, id: u64) -> Result<bool, String> {
+    change_history(|store| store.delete(&session_id, id))
 }
 
 fn unix_ms() -> u64 {
@@ -1504,8 +1638,43 @@ fn set_history_cap(cap: usize) {
 }
 
 #[tauri::command]
-fn clear_history(session_id: String) {
-    history().lock().unwrap().clear(&session_id);
+fn clear_history(session_id: String) -> Result<(), String> {
+    change_history(|store| {
+        store.clear(&session_id);
+        true
+    })
+    .map(|_| ())
+}
+
+#[tauri::command]
+fn export_favorites(app: tauri::AppHandle, data: String) -> Result<String, String> {
+    use tauri::Manager;
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let path = dir.join(format!("OpenNex-favorites-{}.json", unix_ms()));
+    write_favorites_file(&path, &data)?;
+    Ok(path.display().to_string())
+}
+
+fn write_favorites_file(path: &std::path::Path, data: &str) -> Result<(), String> {
+    use std::io::Write;
+    if data.len() > 4_194_304 {
+        return Err("size".into());
+    }
+    let payload: serde_json::Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
+    if payload["version"] != 1 || !payload["folders"].is_array() {
+        return Err("format".into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    file.write_all(data.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| e.to_string())
 }
 
 #[derive(serde::Deserialize)]
@@ -1766,7 +1935,6 @@ pub fn run_if_probe_invocation() -> bool {
 
 pub fn run() {
     let _ = SYS.set(Mutex::new(sysinfo::System::new()));
-    let _ = REMOTE_TOKEN.set(uuid::Uuid::new_v4().simple().to_string());
     let sessions: Arc<SessionMap> = Arc::default();
     let state = AppState {
         sessions: sessions.clone(),
@@ -1809,7 +1977,9 @@ pub fn run() {
             list_shells,
             list_path_commands,
             list_fonts,
-            remote_info,
+            sharing::remote_info,
+            sharing::remote_start,
+            sharing::remote_stop,
             get_history,
             delete_history,
             get_app_info,
@@ -1821,14 +1991,13 @@ pub fn run() {
             session_activities,
             set_history_cap,
             clear_history,
-            tunnel::tunnel_start,
-            tunnel::tunnel_stop,
-            tunnel::tunnel_status
+            export_favorites,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                let _ = sharing::remote_stop();
                 persist_history_now();
             }
         });
@@ -1849,6 +2018,77 @@ mod workspace_history_tests {
         assert!(shells
             .iter()
             .all(|s| std::path::Path::new(&s.program).exists()));
+    }
+
+    #[test]
+    fn favorite_export_is_private_and_never_overwrites() {
+        let path = std::env::temp_dir().join(format!("opennex-{}.json", uuid::Uuid::new_v4()));
+        let json = r#"{"version":1,"folders":[{"name":"收藏","items":["pwd"]}]}"#;
+        assert!(super::write_favorites_file(&path, "invalid").is_err());
+        assert!(!path.exists());
+        super::write_favorites_file(&path, json).unwrap();
+        assert!(super::write_favorites_file(&path, r#"{"version":1,"folders":[]}"#).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn history_file_reopens_after_deleting_an_entry() {
+        let path = std::env::temp_dir().join(format!("opennex-{}.json", uuid::Uuid::new_v4()));
+        let mut store = HistoryStore::default();
+        store.record("1", "pwd".into());
+        store.record("2", "git status".into());
+        super::write_history_file(&path, &store).unwrap();
+        let id = store.get("1")[0].id;
+        assert!(store.delete("1", id));
+        super::write_history_file(&path, &store).unwrap();
+        let restored: HistoryStore =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(restored.get("1").is_empty());
+        assert_eq!(restored.get("2")[0].cmd, "git status");
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn password_prompts_pause_capture_and_suggestions() {
+        let flags = super::PtyFlags::new();
+        for prompt in [
+            "me@dev's password: ",
+            "请输入密码：",
+            "Enter passphrase for key /example: ",
+        ] {
+            flags.set_private_input(super::private_prompt(prompt.as_bytes()));
+            assert!(!flags.at_prompt());
+            assert!(!flags.snapshot().at_prompt());
+        }
+        flags.set_private_input(super::private_prompt(b"password: \r\nready $ "));
+        assert!(flags.at_prompt());
+    }
+
+    #[test]
+    fn private_history_is_skipped_and_old_entries_still_load() {
+        let mut store = HistoryStore::default();
+        for cmd in [
+            " export A=hidden",
+            "curl -H 'Authorization: Bearer test'",
+            "git clone https://a:b@host/path",
+            "set API_KEY=x",
+        ] {
+            store.record("a", cmd.into());
+        }
+        assert!(store.get("a").is_empty());
+        let old: super::HistEntry =
+            serde_json::from_str(r#"{"cmd":"pwd","id":1,"hits":1}"#).unwrap();
+        assert_eq!(old.used_at, 0);
     }
 
     #[test]
@@ -2246,7 +2486,10 @@ mod ws_state_frame_tests {
                 Some(Ok(Message::Text(text))) => {
                     let v: serde_json::Value =
                         serde_json::from_str(text.as_str()).expect("状态帧是合法 JSON");
-                    assert_eq!(v["type"], "ptyState", "文本帧只应是 ptyState: {v}");
+                    if v["type"] == "historyRecorded" {
+                        continue;
+                    }
+                    assert_eq!(v["type"], "ptyState", "未知状态帧: {v}");
                     if ok(&v) {
                         return v;
                     }
@@ -2287,7 +2530,10 @@ mod ws_state_frame_tests {
                 None,
             )
             .expect("spawn sh");
-            let url = format!("ws://127.0.0.1:{port}/ws?session=ws-state");
+            let url = format!(
+                "ws://127.0.0.1:{port}/ws?session=ws-state&desktop={}",
+                crate::sharing::desktop_key()
+            );
             let (mut ws, _) = tokio_tungstenite::connect_async(url.clone())
                 .await
                 .expect("connect");
@@ -2297,6 +2543,52 @@ mod ws_state_frame_tests {
             assert_eq!(first["alt"], false);
             assert_eq!(first["fgShell"], true);
             assert_eq!(first["atPrompt"], true, "{first}");
+
+            // 手机只能订阅授权终端。只读连接不能写入，撤销时桌面仍在线。
+            let key = crate::sharing::test_grant("ws-state", true);
+            let shared = format!("ws://127.0.0.1:{port}/ws?session=ws-state&k={key}");
+            let (mut phone, _) = tokio_tungstenite::connect_async(shared.clone())
+                .await
+                .unwrap();
+            wait_state(&mut phone, "只读", |_| true).await;
+            assert_eq!(crate::sharing::remote_info()["connections"], 1);
+            send_line(&mut phone, "echo readonly-test").await;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let term = sessions.get("ws-state").unwrap();
+            assert!(!String::from_utf8_lossy(&term.scrollback.lock().unwrap())
+                .contains("readonly-test"));
+            crate::sharing::remote_stop().unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while let Some(Ok(msg)) = phone.next().await {
+                    if msg.is_close() {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("停止后手机应断开");
+            assert!(tokio_tungstenite::connect_async(shared).await.is_err());
+            let key = crate::sharing::test_grant("ws-state", false);
+            let (mut phone, _) = tokio_tungstenite::connect_async(format!(
+                "ws://127.0.0.1:{port}/ws?session=ws-state&k={key}"
+            ))
+            .await
+            .unwrap();
+            wait_state(&mut phone, "允许操作", |_| true).await;
+            send_line(&mut phone, "echo shared-input").await;
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if String::from_utf8_lossy(&term.scrollback.lock().unwrap())
+                        .contains("shared-input")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("允许操作时应收到输入");
+            crate::sharing::remote_stop().unwrap();
 
             // 2) 启动子程序(不切备用屏幕)→ 不在提示符;3) 退出后恢复
             send_line(&mut ws, "sleep 2").await;

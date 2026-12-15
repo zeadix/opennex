@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Actions, DockLocation, Model } from "flexlayout-react";
-import DockRoot, { Page } from "./dock/DockRoot";
+import { Actions, DockLocation, Model, TabNode } from "flexlayout-react";
+import DockRoot from "./dock/DockRoot";
 import {
   defaultTabName,
-  progStem,
   setDefaultShellProgram,
   ensureSelection,
   termModelFrom,
@@ -19,7 +18,7 @@ import {
 } from "./dock/model";
 import { loadShellState, persistShellState, migrateLegacyLayout, type ShellUiState } from "./dock/shellState";
 import {
-  TOOL_PANELS,
+  TOOL_PANELS, TERM_TAB_ID,
   loadMainModel,
   persistMainModel,
   renameMainTabs,
@@ -39,12 +38,12 @@ import { loadLang, saveLang, t, LANGS, Lang } from "./i18n";
 import { loadShortcuts, matchesBinding, isBareModifier, bareModifierEventKey, consumeMigrationNotice, type ShortcutAction } from "./shortcuts/shortcuts";
 import { activityStore, broadcastGroup, focusedSlot, isEditableOutsideTerminal } from "./terminal/registry";
 import { DEFAULT_TERM_FONT } from "./terminal/fontStack";
-import type { ShellInfo } from "./shells";
+import { selectedShell, type ShellInfo } from "./shells";
+import type { PickerTarget } from "./components/ShellPicker";
 import { checkForUpdates, startUpdateCheck, useUpdates } from "./updates";
 import { startAiTaskTicker } from "./aiTasks";
 import { confirm, ConfirmHost } from "./confirm";
 import SshPage, { SshHost, loadHosts, saveHosts } from "./pages/SshPage";
-import RemotePage from "./pages/RemotePage";
 import UpdatePage from "./pages/UpdatePage";
 import FloatingWindow, { FloatWin } from "./dock/FloatingWindow";
 import SettingsPage from "./pages/SettingsPage";
@@ -65,6 +64,7 @@ import {
 import TopBar from "./components/TopBar";
 import CommandPalette, { loadRecentCommands, recordRecentCommand, type CommandItem } from "./components/CommandPalette";
 import { SHORTCUT_ACTIONS, shortcutLabel } from "./shortcuts/shortcuts";
+import {historyScopes, type ScopeSlots} from "./terminal/historyModel";
 import HistoryOverlay from "./terminal/HistoryOverlay";
 
 /** 首启提示文案(小贴士,避免与教程「快速上手」撞名):轻点 Alt / 命令面板 /
@@ -138,9 +138,12 @@ export default function App() {
   const titles = panelTitles(lang);
   const [settings, updateSettings] = useSettings();
   const [sshHosts, setSshHosts] = useState<SshHost[]>(loadHosts);
+  const [picker, setPicker] = useState<PickerTarget | null>(null);
   const [shells, setShells] = useState<ShellInfo[]>([]);
   const [activities, setActivities] = useState<Record<string, number>>({});
-  const [historyOverlay, setHistoryOverlay] = useState(false);
+  const [historyOverlay, setHistoryOverlay] = useState<{slot: number; name: string; workspace: number; scopes:ScopeSlots; initial?:string} | null>(null);
+  const historyOpenRef = useRef(false);
+  historyOpenRef.current = !!historyOverlay;
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   // 首次启动的非阻塞提示(3 条);「知道了」后不再出现。
   const [showHints, setShowHints] = useState(() => {
@@ -238,7 +241,6 @@ export default function App() {
   // ---- workspaces own only terminal layouts -------------------------------------
   const [workspaces, setWorkspaces] = useState<Workspace[]>(loadWorkspaces);
   const [activeWsId, setActiveWsId] = useState(workspaces[0]?.id ?? 1);
-  const [page, setPage] = useState<Page>("terminal");
 
   // One-time: advance the global terminal-slot counter past every saved
   // layout so new terminals can never collide with another workspace's
@@ -362,18 +364,16 @@ export default function App() {
     storeCwdMap(activeWsId);
     setTermModel(termModelFrom(withCwd(target.termJson, target.cwdMap), nextSlot));
     setActiveWsId(id);
-    setPage("terminal");
   };
 
   const createWorkspace = (name?: string) => {
     commitLayout();
     const w = makeWorkspace(name ?? `${t(lang).cWorkspace} ${workspaces.length + 1}`);
-    w.termJson = newTermJson(); // one fresh terminal on a unique slot
+    w.termJson = newTermJson(preferred); // one fresh terminal on a unique slot
     setWorkspaces((prev) => [...prev, w]);
     void captureCwdMap().then((cwdMap) => cwdRef.current = cwdMap);
     setTermModel(termModelFrom(w.termJson, nextSlot));
     setActiveWsId(w.id);
-    setPage("terminal");
   };
 
   /** Template copy: identical layout, fresh terminal slots (the copy
@@ -391,7 +391,6 @@ export default function App() {
     setWorkspaces((prev) => [...prev, w]);
     setTermModel(termModelFrom(termJson, nextSlot));
     setActiveWsId(w.id);
-    setPage("terminal");
   };
 
   const deleteWorkspace = async (id: number) => {
@@ -413,7 +412,7 @@ export default function App() {
     const rest = workspacesRef.current.filter((x) => x.id !== id);
     if (rest.length === 0) {
       const nw = makeWorkspace(t(lang).cDefaultWorkspace);
-      nw.termJson = newTermJson();
+      nw.termJson = newTermJson(preferred);
       setWorkspaces([nw]);
       setTermModel(termModelFrom(nw.termJson, nextSlot));
       setActiveWsId(nw.id);
@@ -649,11 +648,25 @@ export default function App() {
   const runActionRef = useRef((id: ShortcutAction) => {});
   runActionRef.current = (id: ShortcutAction): void => {
     switch (id) {
-      case "historyMenu":
-        // Exclusive pair: the palette closes the auto-match list.
+      case "historyMenu": {
+        if (historyOverlay) {
+          setHistoryOverlay(null);
+          window.dispatchEvent(new Event("opennex-focus-terminal"));
+          break;
+        }
+        if (locked) { showToast(t(lang).uWorkspaceLocked); break; }
+        const slot = focusedSlot.value;
+        const pane = termModel.getNodeById("term-" + slot);
+        if (!(pane instanceof TabNode) || !document.querySelector(`[data-term-slot="${slot}"]`)?.getClientRects().length) {
+          showToast(t(lang).hpOffline);
+          break;
+        }
+        setPicker(null);
+        setCommandPaletteOpen(false);
         window.dispatchEvent(new CustomEvent("opennex-close-suggest"));
-        setHistoryOverlay((v) => !v);
+        setHistoryOverlay({ slot, name: pane.getName(), workspace: activeWsId, scopes:historyScopes(slot,activeWsId,termModel.toJson(),workspaces) });
         break;
+      }
       case "newTerminal":
         addTerminalRef.current();
         break;
@@ -692,6 +705,7 @@ export default function App() {
         openPageRef.current("settings");
         break;
       case "commandPalette":
+        setHistoryOverlay(null);
         setCommandPaletteOpen((v) => !v);
         break;
       case "zoomIn":
@@ -742,10 +756,33 @@ export default function App() {
       ];
       return mods.every(([held, name]) => !held || name === eventKey);
     };
+    // 面板按 Enter 填入后焦点已回到 xterm，长按产生的重复键不能执行刚填入的行。
+    let historyEnter = false;
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter") {
+        if (!e.repeat) historyEnter = historyOpenRef.current;
+        else if (historyEnter) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
+      if (document.querySelector("[data-recording]") || e.isComposing || e.keyCode === 229) { tapArmed = null; return; }
       const bs = loadShortcuts();
+      const inHistory = historyOpenRef.current;
+      // 浮层内的搜索、Tab 导航和确认框优先于工作区快捷键。
+      if (inHistory && ((e.target as Element | null)?.closest?.("[data-history-dialog]") ||
+          (!matchesBinding(e, bs.historyMenu) && !matchesBinding(e, bs.commandPalette) &&
+           !(isBareModifier(bs.historyMenu) && e.key === bareModifierEventKey(bs.historyMenu))))) {
+        tapArmed = null;
+        return;
+      }
       const tap = tapBinding(bs);
       if (tap && e.key === tap.eventKey) {
+        if (!inHistory && tap.action === "historyMenu" && isEditableOutsideTerminal(e.target as Element)) {
+          tapArmed = null;
+          return;
+        }
         // 按下:进入待命。带着其他修饰键按下的不算;长按的重复事件不打断。
         if (!e.repeat) tapArmed = tapClean(e, tap.eventKey) ? tap : null;
         e.preventDefault();
@@ -768,6 +805,7 @@ export default function App() {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Enter") historyEnter = false;
       if (!tapArmed || e.key !== tapArmed.eventKey) return;
       const { action, eventKey } = tapArmed;
       tapArmed = null;
@@ -778,6 +816,7 @@ export default function App() {
     // 切走窗口(如 Alt+Tab)后不会收到修饰键的松开事件:下次回来不应被
     // 迟到的 keyup 触发。
     const onBlur = () => {
+      historyEnter = false;
       tapArmed = null;
     };
     window.addEventListener("keydown", onKey, true);
@@ -807,12 +846,21 @@ export default function App() {
       if (typeof id === "string") runActionRef.current(id as ShortcutAction);
     };
     window.addEventListener("opennex-run-action", onRun);
-    return () => window.removeEventListener("opennex-run-action", onRun);
+    const onEdit = (e:Event) => {
+      runActionRef.current("historyMenu");
+      const initial = (e as CustomEvent<string>).detail;
+      setHistoryOverlay(prev=>prev && {...prev,initial});
+    };
+    window.addEventListener("opennex-edit-favorite",onEdit);
+    return () => {
+      window.removeEventListener("opennex-run-action", onRun);
+      window.removeEventListener("opennex-edit-favorite",onEdit);
+    };
   }, []);
 
   // The auto-match overlay closes the Alt palette (exclusive pair).
   useEffect(() => {
-    const close = () => setHistoryOverlay(false);
+    const close = () => setHistoryOverlay(null);
     window.addEventListener("opennex-close-palette", close);
     return () => window.removeEventListener("opennex-close-palette", close);
   }, []);
@@ -877,9 +925,8 @@ export default function App() {
   const uiScale = effFonts.uiFontSize / 13;
   // 默认 shell 防御:设置指向的 shell 若已不在检测目录(如受限的
   // rbash 被下架),忽略之,新终端回退系统默认($SHELL)。
-  const effDefaultShell = shells.some((s) => s.program === settings.shell)
-    ? settings.shell
-    : null;
+  const preferred = selectedShell(shells, settings);
+  const effDefaultShell = preferred?.program ?? null;
   // 解析后的默认 shell(后端的规则:设置 → $SHELL → 回退):新终端的标签名和
   // 「默认 Shell」菜单都用它。设置变了就重新问一次。
   const [resolvedShell, setResolvedShell] = useState("");
@@ -914,59 +961,62 @@ export default function App() {
 
   /** Open a page as a floating window (terminals stay in the dock). */
   const openPage = (p: string) => {
+    if (p==="remote"||p==="remote-wan"){
+      openToolPanel(mainModel,"remote",lang);
+      if(p==="remote-wan") window.dispatchEvent(new Event("opennex-wan"));
+      return;
+    }
     if (p === "update") void checkForUpdates();
-    setPage(p as any);
-    if (p !== "terminal") {
+    if (p === "terminal") {
+      mainModel.doAction(Actions.selectTab(TERM_TAB_ID));
+    } else {
       openWindow(p, titles[p] ?? p, 640, 700);
     }
   };
 
-  const addTerminal = (command?: string[]) => {
-    const slot = nextSlot();
-    termModel.doAction(
-      Actions.addNode(
-        {
-          type: "tab",
-          id: `term-${slot}`,
-          name: command?.[0] ? progStem(command[0]) : defaultTabName(slot, resolvedShell),
-          component: "termpane",
-          enableClose: true,
-          enableRenderOnDemand: false,
-          config: { slot, command: command ?? null, shell: effDefaultShell },
-        },
-        termTabsetId(termModel),
-        DockLocation.CENTER,
-        -1,
-      ),
-    );
-    setPage("terminal");
+  const locked = !!workspaces.find(w => w.id === activeWsId)?.locked;
+  useEffect(() => {
+    if (locked || (historyOverlay && historyOverlay.workspace !== activeWsId)) setHistoryOverlay(null);
+  }, [activeWsId, locked, historyOverlay]);
+
+  const addTerminal = (sh: ShellInfo | null = preferred ?? null, host?: SshHost, target?: PickerTarget) => {
+    const tabsetId = target?.tabsetId ?? termTabsetId(termModel);
+    if (locked || !termModel.getNodeById(tabsetId)) return;
+    const command = host
+      ? ["ssh", "-p", String(host.port), `${host.user}@${host.host}`]
+      : sh ? [sh.program, ...sh.args] : null;
     openPage("terminal");
+    const insert = (parent: string, location: DockLocation) => {
+      const slot = nextSlot();
+      const id = `term-${slot}`;
+      termModel.doAction(Actions.addNode({
+        type: "tab", id,
+        name: host?.name ?? (sh?.args.includes("-d") ? sh.name : defaultTabName(slot, sh?.program ?? resolvedShell)),
+        component: "termpane",
+        enableClose: true,
+        enableRenderOnDemand: false,
+        config: { slot, command, shell: sh?.program ?? null },
+      }, parent, location, -1));
+      return termModel.getNodeById(id)?.getParent();
+    };
+    const mode = target?.split;
+    const next = insert(tabsetId, mode === "below" ? DockLocation.BOTTOM : mode ? DockLocation.RIGHT : DockLocation.CENTER);
+    if (mode === "three" && next) {
+      const left = termModel.getNodeById(tabsetId);
+      if (left && left.getParent() === next.getParent() && left.getParent()?.getChildren().length === 2) {
+        termModel.doAction(Actions.group([
+          Actions.updateNodeAttributes(tabsetId, { weight: 57 }),
+          Actions.updateNodeAttributes(next.getId(), { weight: 43 }),
+        ]));
+      }
+      insert(next.getId(), DockLocation.BOTTOM);
+      termModel.doAction(Actions.setActiveTabset(tabsetId));
+    }
   };
 
   const connectSsh = (h: SshHost) => {
     saveHosts(sshHosts);
-    const slot = nextSlot();
-    termModel.doAction(
-      Actions.addNode(
-        {
-          type: "tab",
-          id: `term-${slot}`,
-          name: h.name,
-          component: "termpane",
-          enableClose: true,
-          enableRenderOnDemand: false,
-          config: {
-            slot,
-            command: ["ssh", "-p", String(h.port), `${h.user}@${h.host}`],
-            shell: effDefaultShell,
-          },
-        },
-        termTabsetId(termModel),
-        DockLocation.CENTER,
-        -1,
-      ),
-    );
-    openPage("terminal");
+    addTerminal(null, h);
   };
 
   // ---- 命令面板动作清单(每次渲染重建,保证闭包最新)----------------------
@@ -977,6 +1027,7 @@ export default function App() {
     const items: CommandItem[] = [];
     // 快捷键动作(与设置页同一份清单;终端专属三键经事件路由到聚焦终端)
     for (const a of SHORTCUT_ACTIONS) {
+      if (a.id === "commandPalette" || a.id.startsWith("palette")) continue;
       items.push({
         id: `action:${a.id}`,
         title: shortcutLabel(a.id, lang),
@@ -996,7 +1047,7 @@ export default function App() {
         id: `panel:${pnl}`,
         title: titles[pnl] ?? pnl,
         alias: lang !== "en" ? enTitles[pnl] : undefined,
-        run: () => togglePanelRef.current(pnl),
+        run: () => pnl==="remote" ? openPageRef.current("remote") : togglePanelRef.current(pnl),
       });
     }
     items.push({
@@ -1016,7 +1067,7 @@ export default function App() {
     for (const l of LANGS) {
       items.push({ id: `lang:${l.id}`, title: l.label, hint: TL.language, alias: lang !== "en" ? "language" : undefined, run: () => setLang(l.id) });
     }
-    for (const p of ["settings", "tutorial", "about", "update", "remote", "remote-wan"] as const) {
+    for (const p of ["settings", "tutorial", "about", "update", "remote-wan"] as const) {
       items.push({
         id: `page:${p}`,
         title: titles[p] ?? p,
@@ -1038,6 +1089,12 @@ export default function App() {
     <div className="flex h-full flex-col">
       <div className="shrink-0" style={{ zoom: uiScale }}>
       <TopBar
+        locked={locked}
+        navWidth={navOpen ? navWidth : 0}
+        onNewTerminal={rect => {
+          const parent = termModel.getNodeById(`term-${focusedSlot.value}`)?.getParent();
+          setPicker({ x: rect.left, y: rect.bottom, tabsetId: parent?.getId() ?? termTabsetId(termModel) });
+        }}
         lang={lang}
         onLang={setLang}
         themeId={themeId}
@@ -1057,8 +1114,13 @@ export default function App() {
       {/* 终端 dock 区不吃界面 zoom:WebKitGTK 下嵌套/缩放坐标系会让
           xterm 的 fit 与鼠标坐标错乱(框选/滚轮/点击 TUI 全部失效)。
           终端的视觉缩放由 fontSize × uiScale 等效实现。 */}
-      <div className="min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <DockRoot
+      plusMenu={picker}
+      setPlusMenu={setPicker}
+      onPalette={() => { setHistoryOverlay(null); setCommandPaletteOpen(true); }}
+      cwdMap={cwdRef.current}
+      onTool={(id) => openToolPanel(mainModel, id, lang)}
       termModel={termModel}
       onModelChange={() => {
         ensureSelection(termModel);
@@ -1069,11 +1131,8 @@ export default function App() {
       onLang={(l: Lang) => { setLang(l); }}
       fontSize={Math.round(effFonts.termFontSize * uiScale)}
       onFontSize={(size) => updateSettings({ fontSize: size })}
-      shell={settings.shell}
-      page={page}
       onOpenPage={openPage}
-      onAddTerminal={() => addTerminal()}
-      onAddTerminalWith={(sh) => addTerminal([sh.program, ...sh.args])}
+      onAddTerminal={addTerminal}
       shells={shells}
       defaultShell={resolvedShell}
       workspaces={workspaces}
@@ -1109,13 +1168,15 @@ export default function App() {
       navOpen={navOpen}
       navWidth={navWidth}
       onNavWidth={setNavWidth}
-      onToggleNav={() => setNavOpen(!navOpen)}
       mainModel={mainModel}
       onMainModelChange={onMainModelChange}
     />
       </div>
       <ConfirmHost />
-      {historyOverlay && <HistoryOverlay sessionId={focusedSlot.value ?? 0} onClose={() => setHistoryOverlay(false)} />}
+      {historyOverlay && !locked && historyOverlay.workspace === activeWsId && (
+        <HistoryOverlay key={historyOverlay.slot} sessionId={historyOverlay.slot}
+          scopes={historyOverlay.scopes} initial={historyOverlay.initial} terminalName={historyOverlay.name} follow={settings.followCursor} onClose={() => setHistoryOverlay(null)} />
+      )}
       {commandPaletteOpen && (
         <CommandPalette
           items={commandItems}
@@ -1160,8 +1221,6 @@ export default function App() {
           {w.id === "ssh" && (
             <SshPage hosts={sshHosts} onHosts={(h) => { setSshHosts(h); saveHosts(h); }} onConnect={connectSsh} />
           )}
-          {w.id === "remote" && <RemotePage />}
-          {w.id === "remote-wan" && <RemotePage initialTab="wan" />}
           {w.id === "update" && <UpdatePage lang={lang} />}
           {w.id === "about" && <AboutPage lang={lang} />}
           {w.id === "tutorial" && <TutorialPage lang={lang} />}

@@ -30,6 +30,7 @@ export type ShortcutAction =
   | "zoomIn"
   | "zoomOut"
   | "saveLayout"
+  | "paletteCopy" | "paletteStar" | "paletteEdit"
   | "historyMenu"
   | "openSettings"
   | "commandPalette";
@@ -68,6 +69,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     },
     actions: ["workspaceNext", "workspacePrev", "lockWorkspace", "saveLayout"],
   },
+  {id:"palette",label:{zh:"指令面板内","zh-TW":"指令面板內",en:"In command history",de:"Im Verlauf",fr:"Historique",ja:"コマンド履歴",it:"Cronologia",ko:"명령 기록",hi:"इतिहास"},actions:["paletteEdit","paletteCopy","paletteStar"]},
   {
     id: "interface",
     label: {
@@ -80,6 +82,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
 
 /** 扁平清单(向后兼容的遍历用)。 */
 export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: Labels }[] = [
+  {id:"paletteEdit",label:{zh:"编辑指令","zh-TW":"編輯指令",en:"Edit command",de:"Bearbeiten",fr:"Modifier",ja:"編集",it:"Modifica",ko:"편집",hi:"संपादित करें"}},
+  {id:"paletteCopy",label:{zh:"复制指令","zh-TW":"複製指令",en:"Copy command",de:"Kopieren",fr:"Copier",ja:"コピー",it:"Copia",ko:"복사",hi:"कॉपी"}},
+  {id:"paletteStar",label:{zh:"切换收藏","zh-TW":"切換收藏",en:"Toggle favorite",de:"Favorit",fr:"Favori",ja:"お気に入り",it:"Preferiti",ko:"즐겨찾기",hi:"पसंदीदा"}},
   { id: "terminalInterrupt", label: {
     zh: "中断 (^C)", "zh-TW": "中斷 (^C)", en: "Interrupt (^C)", de: "Unterbrechen (^C)", fr: "Interrompre (^C)",
     ja: "中断 (^C)", it: "Interrompi (^C)", ko: "중단 (^C)", hi: "बाधित करें (^C)" } },
@@ -93,8 +98,8 @@ export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: Labels }[] = [
     zh: "终端内搜索", "zh-TW": "終端機內搜尋", en: "Search in terminal", de: "Im Terminal suchen", fr: "Rechercher dans le terminal",
     ja: "ターミナル内を検索", it: "Cerca nel terminale", ko: "터미널에서 검색", hi: "टर्मिनल में खोजें" } },
   { id: "historyMenu", label: {
-    zh: "呼出指令面板(轻点)", "zh-TW": "呼出指令面板(輕點)", en: "Command palette (tap)", de: "Befehlspalette (Tippen)", fr: "Palette de commandes (tap)",
-    ja: "コマンドパレット(軽く押す)", it: "Palette comandi (tap)", ko: "명령 팔레트(단독 탭)", hi: "कमांड पैलेट (टैप)" } },
+    zh: "呼出指令面板(轻点)", "zh-TW": "呼出指令面板(輕點)", en: "History and favorites (tap)", de: "Verlauf und Favoriten (Tippen)", fr: "Historique et favoris (touche seule)",
+    ja: "履歴とお気に入り(軽く押す)", it: "Cronologia e preferiti (tocco)", ko: "기록 및 즐겨찾기(단독 탭)", hi: "इतिहास और पसंदीदा (टैप)" } },
   { id: "newTerminal", label: {
     zh: "新建终端", "zh-TW": "新建終端機", en: "New terminal", de: "Neues Terminal", fr: "Nouveau terminal",
     ja: "新規ターミナル", it: "Nuovo terminale", ko: "새 터미널", hi: "नया टर्मिनल" } },
@@ -163,6 +168,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
   zoomIn: "Ctrl+=",
   zoomOut: "Ctrl+-",
   historyMenu: "Alt",
+  paletteCopy: "Ctrl+C", paletteStar: "Ctrl+D", paletteEdit: "Tab",
   openSettings: "Ctrl+,",
   commandPalette: "Ctrl+Shift+P",
 };
@@ -186,6 +192,7 @@ export const CLASSIC_SHORTCUTS: Record<ShortcutAction, string> = {
   zoomIn: "Ctrl+=",
   zoomOut: "Ctrl+-",
   historyMenu: "Alt",
+  paletteCopy: "Ctrl+C", paletteStar: "Ctrl+D", paletteEdit: "Tab",
   openSettings: "",
   commandPalette: "",
 };

@@ -1,6 +1,7 @@
 import { useI18n } from '../i18n-context';
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { FiClock, FiCopy, FiTrash2 } from "react-icons/fi";
+import { FiClock, FiCopy, FiTrash2, FiSearch } from "react-icons/fi";
+import { loadShortcuts } from "../shortcuts/shortcuts";
 import EmptyState from "../components/EmptyState";
 import { invoke } from "../terminal/tauri";
 import { getFocusedSlot, subscribeFocusedSlot } from "../terminal/registry";
@@ -32,31 +33,53 @@ function TerminalHistoryPage({ sessionId, active }: { sessionId: number; active:
     if (!sessionId || !active) return;
     let stale = false;
     let timer = 0;
+    let revision = 0;
     const load = () => {
+      window.clearTimeout(timer);
+      const request = ++revision;
       invoke<HistEntry[]>("get_history", { sessionId: String(sessionId) })
         .then((list) => {
-          if (stale) return;
+          if (stale || request !== revision) return;
           // 内容没变就沿用旧数组,不触发无谓的重绘。
           setItems((prev) => (prev.length === list.length && prev.every((x, i) => x.id === list[i].id && x.hits === list[i].hits) ? prev : list));
         })
         .catch(() => {});
       timer = window.setTimeout(load, REFRESH_MS);
     };
+    const changed = (e: Event) => {
+      const {slot, id} = (e as CustomEvent).detail;
+      if (slot !== sessionId) return;
+      ++revision;
+      setItems(prev => id == null ? [] : prev.filter(row => row.id !== id));
+    };
+    const recorded = (e: Event) => {
+      if ((e as CustomEvent<number>).detail === sessionId) load();
+    };
+    window.addEventListener("opennex-history-recorded", recorded);
+    window.addEventListener("opennex-history-changed", changed);
     load();
     return () => {
+      window.removeEventListener("opennex-history-recorded", recorded);
+      window.removeEventListener("opennex-history-changed", changed);
       stale = true;
       window.clearTimeout(timer);
     };
   }, [sessionId, active]);
 
+  const openPalette = () => window.dispatchEvent(new CustomEvent("opennex-run-action", { detail: "historyMenu" }));
   const copy = async (e: HistEntry) => {
-    await copyToClipboard(e.cmd);
+    if (!(await copyToClipboard(e.cmd))) {
+      window.dispatchEvent(new CustomEvent("opennex-toast", { detail: T.hpCopyError }));
+      return;
+    }
     setCopied(e.id);
     setTimeout(() => setCopied(null), 1200);
   };
-  const remove = (e: HistEntry) => {
-    invoke("delete_history", { sessionId: String(sessionId), id: e.id }).catch(() => {});
-    setItems((prev) => prev.filter((x) => x.id !== e.id));
+  const remove = async (e: HistEntry) => {
+    try {
+      if (!await invoke<boolean>("delete_history", { sessionId: String(sessionId), id: e.id })) throw new Error();
+      window.dispatchEvent(new CustomEvent("opennex-history-changed", { detail: {slot: sessionId, id: e.id} }));
+    } catch { window.dispatchEvent(new CustomEvent("opennex-toast", { detail: T.hpSaveError })); }
   };
 
   return (
@@ -67,10 +90,14 @@ function TerminalHistoryPage({ sessionId, active }: { sessionId: number; active:
             icon={<FiClock size={18} />}
             text={T.historyEmpty}
             actionLabel={T.openPalette}
-            onAction={() => window.dispatchEvent(new CustomEvent("opennex-run-action", { detail: "historyMenu" }))}
+            onAction={openPalette}
           />
         ) : (
           <div className="space-y-1">
+            <button className="work-search mb-3" onClick={openPalette} title={T.openPalette}>
+              <FiSearch size={14}/><span className="truncate">{T.openPalette}</span>
+              {loadShortcuts().historyMenu && <kbd>{loadShortcuts().historyMenu}</kbd>}
+            </button>
             {items.map((e) => (
               <div
                 key={e.id}

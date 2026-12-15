@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { FiChevronDown } from "react-icons/fi";
+import { FiChevronDown, FiPlus, FiGlobe, FiCircle, FiSidebar, FiChevronRight } from "react-icons/fi";
 import { allThemes, getTheme } from "../theme/themes";
 import { LANGS, t, Lang } from "../i18n";
 import { loadShortcuts } from "../shortcuts/shortcuts";
 import PromptDialog from "./PromptDialog";
 
 export default function TopBar({
+  navWidth, onNewTerminal, locked,
   lang,
   onLang,
   themeId,
@@ -20,6 +21,9 @@ export default function TopBar({
   onSaveLayoutAs,
   onCreateWorkspace,
 }: {
+  locked: boolean;
+  navWidth: number;
+  onNewTerminal: (rect: DOMRect) => void;
   lang: Lang;
   onLang: (l: Lang) => void;
   themeId: string;
@@ -43,14 +47,11 @@ export default function TopBar({
     const onDown = (e: MouseEvent) => {
       if (barRef.current && !barRef.current.contains(e.target as Node)) setOpen(null);
     };
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(null); };
+    window.addEventListener("keydown", escape);
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    return () => { window.removeEventListener("mousedown", onDown); window.removeEventListener("keydown", escape); };
   }, []);
-
-  // Hover-switch between menus while one is open (native menu feel).
-  const enter = (label: string) => {
-    if (open !== null && open !== label) setOpen(label);
-  };
 
   type MenuItem = {
     label: string;
@@ -89,7 +90,7 @@ export default function TopBar({
       ],
     },
     {
-      // 局域网/广域网打开的是同一个窗口 —— 直接弹出，无需下拉。
+      // 与侧栏共用远程面板。
       label: T.menuRemote,
       onClick: () => onPage("remote"),
     },
@@ -120,90 +121,81 @@ export default function TopBar({
       items: [
         { label: T.tutorial, onClick: () => onPage("tutorial") },
         { label: T.updateCheck, onClick: () => onPage("update") },
-        { label: T.about, onClick: () => onPage("about") },
+        { label: T.about, shortcut: currentVersion, onClick: () => onPage("about") },
       ],
     },
   ];
 
+  const isDisplay = (label: string) => label === T.theme || label === T.language;
+  const appOpen = open !== null && !isDisplay(open);
+  const activeMenu = menus.find(m => m.label === open);
+  const renderItems = (items: MenuItem[]) => items.map(it => (
+    <div key={it.label} role="button" tabIndex={0}
+      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } }}
+      onClick={() => { it.onClick?.(); setOpen(null); }}
+      className="work-option">
+      {it.swatch && <span className="flex overflow-hidden rounded-[3px]">
+        {it.swatch.map((c,k) => <i key={k} style={{width:5,height:14,background:c}} />)}
+      </span>}
+      <span className="truncate">{it.label}</span>
+      <span className="ml-auto flex shrink-0 items-center gap-3">
+        {it.shortcut && <kbd>{it.shortcut}</kbd>}
+        {it.checked && <span className="text-[var(--accent)]">✓</span>}
+      </span>
+    </div>
+  ));
   return (
     <div
       ref={barRef}
-      className="relative z-[8000] flex h-10 shrink-0 items-center gap-0.5 border-b border-[var(--border)] bg-[var(--bg-panel)] px-2"
+      className="work-top relative z-[8000] flex shrink-0 items-center"
     >
-      <span className="mr-2 font-mono text-[12px] font-bold text-[var(--accent)]">OpenNex</span>
-      {menus.map((m) => (
-        <div key={m.label} className="relative">
-          {m.onClick && !m.items ? (
-            /* 直连按钮：点击即执行，无下拉（远程控制 / 设置） */
-            <button
-              className="flex items-center rounded px-2 py-1 text-[12.5px] text-[var(--text-dim)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
-              onClick={() => {
-                m.onClick?.();
-                setOpen(null);
-              }}
-              onMouseEnter={() => setOpen(null)}
-            >
-              {m.label}
+      <div className="work-brand" data-rail={!navWidth} title={"OpenNex " + currentVersion} style={{width: navWidth || undefined}}>
+        <button className="brand-menu" aria-expanded={appOpen} aria-label="OpenNex"
+          onClick={() => setOpen(appOpen ? null : "OpenNex")}>
+          <img src="/app-icon.png" alt="" width={24} height={24} />
+          <strong>OpenNex</strong><FiChevronDown size={11}/>
+        </button>
+        {appOpen && <div className="work-dropdown app-dropdown absolute top-full z-50">
+          {activeMenu ? <>
+            <button className="work-option" onClick={() => setOpen("OpenNex")}>
+              <FiChevronRight className="rotate-180"/>{activeMenu.label}
             </button>
-          ) : (
-            <>
-              <button
-                className={`flex items-center rounded px-2 py-1 text-[12.5px] transition-colors ${
-                  open === m.label
-                    ? "bg-[var(--bg-active)] text-[var(--text)]"
-                    : "text-[var(--text-dim)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
-                }`}
-                onClick={() => setOpen(open === m.label ? null : m.label)}
-                onMouseEnter={() => enter(m.label)}
-              >
-                {m.label}
-                <FiChevronDown size={10} className="ml-0.5 opacity-50" />
-              </button>
-              {open === m.label && (
-                <div className="animate-fade-up absolute left-0 top-full z-50 mt-0.5 min-w-[190px] rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] py-1 shadow-xl">
-                  {m.items?.map((it, i) => (
-                    <div
-                      key={i}
-                      onClick={() => {
-                        it.onClick?.();
-                        setOpen(null);
-                      }}
-                      className="flex cursor-pointer items-center justify-between gap-4 px-3 py-1.5 text-[12px] text-[var(--text-dim)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        {it.swatch && (
-                          <span className="inline-flex shrink-0 overflow-hidden rounded-[3px]">
-                            {it.swatch.map((c, k) => (
-                              <i key={k} className="h-[13px] w-[5px]" style={{ background: c }} />
-                            ))}
-                          </span>
-                        )}
-                        <span className="truncate">{it.label}</span>
-                      </span>
-                      <span className="ml-auto flex shrink-0 items-center gap-3 pl-4">
-                        {it.shortcut && (
-                          <kbd className="font-mono text-[10.5px] text-[var(--text-faint)]">{it.shortcut}</kbd>
-                        )}
-                        {it.checked && <span className="text-[var(--accent)]">✓</span>}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
+            {renderItems(activeMenu.items ?? [])}
+          </> : menus.filter(m => !isDisplay(m.label)).map(m =>
+            <button className="work-option" key={m.label} onClick={() => {
+              if (m.items) setOpen(m.label);
+              else { setOpen(null); m.onClick?.(); }
+            }}>{m.label}{m.items && <FiChevronRight className="ml-auto"/>}</button>
           )}
-        </div>
-      ))}
-      <div className="flex-1" />
-      <button
+        </div>}
+        <button className="icon-btn" title={T.navPanel} onClick={() => {setOpen(null); onTogglePanel("nav");}}><FiSidebar /></button>
+      </div>
+      <button className="work-new" disabled={locked} title={T.newTerminalPick} onClick={e => {
+        setOpen(null);
+        onNewTerminal(e.currentTarget.getBoundingClientRect());
+      }}><FiPlus size={16} /><span>{T.newTerminal}</span><FiChevronDown size={12} /></button>
+      {menus.filter(m => isDisplay(m.label)).map(m => {
+        const theme = m.label === T.theme;
+        return <div key={m.label} className={"relative work-menu" + (theme ? " theme-menu" : "")}>
+          <button title={m.label} aria-expanded={open === m.label}
+            onClick={() => setOpen(open === m.label ? null : m.label)}
+            onMouseEnter={() => { if (open && isDisplay(open)) setOpen(m.label); }}>
+            {theme ? <FiCircle className="theme-glyph" size={14}/> : <FiGlobe size={14}/>}
+            {m.label}
+            <span className="menu-detail">{theme ? getTheme(themeId).name : LANGS.find(l => l.id === lang)?.label}</span>
+            <FiChevronDown size={11}/>
+          </button>
+          {open === m.label && <div className="work-dropdown absolute top-full z-50">{renderItems(m.items ?? [])}</div>}
+        </div>;
+      })}
+      {updateAvailable && <button
         onClick={() => onPage("update")}
         className={`shrink-0 rounded px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] ${updateAvailable ? "bg-[var(--accent-dim)] font-semibold text-[var(--accent)]" : "text-[var(--text-dim)]"}`}
       >
         {updateAvailable
           ? T.cUpdateLatest
           : T.updateCheck}
-      </button>
-      <span className="ml-1 font-mono text-[11px] text-[var(--text-faint)]">v{currentVersion}</span>
+      </button>}
 
       {saveAsOpen && (
         <PromptDialog

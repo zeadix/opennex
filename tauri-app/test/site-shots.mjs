@@ -51,10 +51,12 @@ await page.goto(`http://localhost:${HP}/test-cursor.html`);
 await page.waitForTimeout(9000); // 布局等待 + shell 启动 + 模拟 ls 输出
 
 // 打开 AI 助手 + 快捷设置 面板
+await page.locator(".brand-menu").click();
 await page.getByRole("button", { name: "视图" }).click();
 await page.waitForTimeout(300);
 await page.getByText("AI助手", { exact: true }).first().click();
 await page.waitForTimeout(600);
+await page.locator(".brand-menu").click();
 await page.getByRole("button", { name: "视图" }).click();
 await page.waitForTimeout(300);
 await page.getByText("快捷设置", { exact: true }).first().click();

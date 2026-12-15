@@ -39,9 +39,9 @@ await page.waitForTimeout(8000);
 await page.getByRole("button", { name: "新建终端" }).click();
 await page.waitForTimeout(300);
 try {
-  await page.getByText("默认 Shell (bash)").click({ timeout: 1500 });
+  await page.getByRole("button", { name: "默认 Shell (bash)" }).click({ timeout: 1500 });
 } catch {
-  await page.getByText("默认 Shell (bash)").click({ force: true, timeout: 1500 });
+  await page.getByRole("button", { name: "默认 Shell (bash)" }).click({ force: true, timeout: 1500 });
 }
 await page.waitForTimeout(2000);
 

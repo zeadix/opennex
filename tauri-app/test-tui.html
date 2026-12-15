@@ -11,8 +11,10 @@
       window.__TAURI_INTERNALS__ = {
         invoke(cmd, args) {
           window.__invokeLog.push(cmd);
-          if (cmd === "start_terminal")
+          if (cmd === "start_terminal") {
+            (window.__starts ??= {})[args.sessionId] = args.command;
             return Promise.resolve({ session: args && args.sessionId, wsPort: window.__WS_PORT__, name: "bash", shell: "bash" });
+          }
           if (cmd === "session_cwd") return Promise.resolve("/home/user");
           if (cmd === "session_activities") return Promise.resolve([]);
           if (cmd === "resource_stats" || cmd === "system_stats") return Promise.resolve({});
@@ -22,7 +24,7 @@
               updateAvailable: false, current: "0.1.73", latest: "0.1.73", canInstall: false,
               channel: "stable", changes: [], changesEn: [], currentChanges: [], currentChangesEn: [],
             });
-          if (cmd === "remote_info") return Promise.resolve({ url: "http://192.168.1.20:43579/remote?k=demo", lanIp: "192.168.1.20", port: 43579 });
+          if (cmd === "remote_info") return Promise.resolve({ state:"idle", lanIp: "192.168.1.20", port: 43579 });
           if (cmd === "get_history")
             return Promise.resolve([
               { id: 1, cmd: "git status", hits: 9 },
@@ -30,7 +32,7 @@
               { id: 3, cmd: "git log --oneline", hits: 4 },
             ]);
           if (cmd === "list_path_commands") return Promise.resolve(["git", "docker", "ls", "tui", "repl", "vim"]);
-          if (cmd === "list_shells") return Promise.resolve([{ name: "bash", program: "/bin/bash", args: ["-l"] }]);
+          if (cmd === "list_shells") return Promise.resolve(window.__shells ?? [{ name: "bash", program: "/bin/bash", args: ["-l"] }]);
           if (cmd === "default_shell") return Promise.resolve("/bin/bash");
           if (cmd === "list_fonts") return Promise.resolve([]);
           if (cmd === "ai_models") return Promise.resolve(["glm-5.3", "gpt-5.2"]);
@@ -44,7 +46,7 @@
         plugins: {},
         postMessage() {},
       };
-      localStorage.setItem(
+      if (!localStorage.getItem("opennex-settings")) localStorage.setItem(
         "opennex-settings",
         JSON.stringify({ autoMatch: true, suggestSource: "auto", copyOnSelect: false }),
       );

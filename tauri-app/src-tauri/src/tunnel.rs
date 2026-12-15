@@ -46,7 +46,13 @@ struct Inner {
 static TUNNEL: Mutex<Option<Arc<Inner>>> = Mutex::new(None);
 
 fn set_status(inner: &Inner, s: TunnelStatus) {
-    *inner.status.lock().unwrap() = s;
+    let mut status = inner.status.lock().unwrap();
+    if matches!(status.state.as_str(), "idle" | "failed")
+        || (s.state == "ready" && status.state != "starting")
+    {
+        return;
+    }
+    *status = s;
 }
 
 /// Asset name for the current platform (GitHub releases "latest/download"
@@ -97,6 +103,7 @@ pub fn parse_tunnel_url(line: &str) -> Option<String> {
 
 /// Streaming download with progress updates into the shared status.
 fn download_cloudflared(dest: &Path, inner: &Arc<Inner>) -> Result<(), String> {
+    set_status(inner, TunnelStatus::new("downloading"));
     let resp = ureq::get(&cloudflared_url())
         .timeout(Duration::from_secs(600))
         .call()
@@ -110,6 +117,9 @@ fn download_cloudflared(dest: &Path, inner: &Arc<Inner>) -> Result<(), String> {
     let mut buf = [0u8; 64 * 1024];
     let mut done: u64 = 0;
     loop {
+        if inner.status.lock().unwrap().state == "idle" {
+            return Err("cancelled".into());
+        }
         let n = reader
             .read(&mut buf)
             .map_err(|e| format!("read failed: {e}"))?;
@@ -149,8 +159,7 @@ fn download_cloudflared(dest: &Path, inner: &Arc<Inner>) -> Result<(), String> {
 
 /// Start (or reuse) the quick tunnel pointing at the local remote
 /// server. Heavy work runs on a worker thread; `tunnel_status` polls.
-#[tauri::command]
-pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
+pub fn tunnel_start(app: tauri::AppHandle, token: String) -> Result<TunnelStatus, String> {
     let mut guard = TUNNEL.lock().unwrap();
     if let Some(inner) = guard.as_ref() {
         let st = inner.status.lock().unwrap().clone();
@@ -184,7 +193,9 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
             let _ = std::fs::create_dir_all(parent);
         }
         if !bin.is_file() {
-            if let Err(e) = download_cloudflared(&bin, &inner) {
+            let tmp = bin.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+            if let Err(e) = download_cloudflared(&tmp, &inner) {
+                let _ = std::fs::remove_file(&tmp);
                 set_status(
                     &inner,
                     TunnelStatus {
@@ -196,6 +207,23 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
                 );
                 return;
             }
+            let current = TUNNEL.lock().unwrap();
+            if !current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &inner)) {
+                let _ = std::fs::remove_file(tmp);
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
+            if let Err(err) = std::fs::rename(&tmp, &bin) {
+                let _ = std::fs::remove_file(tmp);
+                set_status(
+                    &inner,
+                    TunnelStatus {
+                        error: Some(err.to_string()),
+                        ..TunnelStatus::new("failed")
+                    },
+                );
+                return;
+            }
             // The macOS release asset is a tar.gz — unpack it (the
             // archive contains the plain `cloudflared` binary).
             #[cfg(target_os = "macos")]
@@ -203,9 +231,10 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
                 let dir = bin.parent().unwrap().to_path_buf();
                 let ex = Command::new("tar")
                     .arg("-xzf")
-                    .arg(&bin)
+                    .arg(&tmp)
                     .current_dir(&dir)
                     .status();
+                let _ = std::fs::remove_file(tmp);
                 match ex {
                     Ok(st) if st.success() => {}
                     Err(e) => {
@@ -235,6 +264,11 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
                 }
             }
         }
+        let current = TUNNEL.lock().unwrap();
+        if !current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &inner)) {
+            return;
+        }
+        set_status(&inner, TunnelStatus::new("starting"));
         let mut cmd = Command::new(&bin);
         cmd.arg("tunnel")
             .arg("--url")
@@ -269,6 +303,7 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
         let stderr = child.stderr.take();
         *inner.child.lock().unwrap() = Some(child);
 
+        drop(current);
         // Process-exit watcher: if cloudflared dies (edge unreachable,
         // killed, crash) the URL is dead — surface it instead of leaving
         // a stale "ready" link that renders Cloudflare error 1033.
@@ -315,6 +350,7 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
         for r in readers {
             let inner = inner.clone();
             let hits = hits.clone();
+            let token = token.clone();
             std::thread::spawn(move || {
                 let reader = std::io::BufReader::new(r);
                 // DRAIN until EOF — never stop reading (and never close
@@ -331,11 +367,7 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
                                 TunnelStatus {
                                     state: "ready".into(),
                                     progress: 1.0,
-                                    url: Some(format!(
-                                        "{}/remote?k={}",
-                                        url,
-                                        crate::remote_token()
-                                    )),
+                                    url: Some(format!("{}/remote?k={}", url, token)),
                                     error: None,
                                 },
                             );
@@ -347,17 +379,17 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
         // Watchdog: if no URL within 90s, fail (the Ready write races
         // benignly; first terminal state wins).
         std::thread::sleep(Duration::from_secs(90));
-        let st = inner.status.lock().unwrap().clone();
-        if st.state != "ready" {
-            set_status(
-                &inner,
-                TunnelStatus {
-                    state: "failed".into(),
-                    progress: 0.0,
-                    url: None,
-                    error: Some("tunnel did not come up within 90s".into()),
-                },
-            );
+        let mut child = inner.child.lock().unwrap();
+        let mut st = inner.status.lock().unwrap();
+        if st.state == "starting" {
+            *st = TunnelStatus {
+                error: Some("Timeout (90s)".into()),
+                ..TunnelStatus::new("failed")
+            };
+            if let Some(mut c) = child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
         }
     });
 
@@ -365,20 +397,23 @@ pub fn tunnel_start(app: tauri::AppHandle) -> Result<TunnelStatus, String> {
 }
 
 /// Kill the cloudflared process (the public URL stops working).
-#[tauri::command]
 pub fn tunnel_stop() -> Result<(), String> {
-    if let Some(inner) = TUNNEL.lock().unwrap().as_ref() {
-        if let Some(mut child) = inner.child.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
+    let mut guard = TUNNEL.lock().unwrap();
+    if let Some(inner) = guard.as_ref() {
+        let mut handle = inner.child.lock().unwrap();
+        *inner.status.lock().unwrap() = TunnelStatus::new("idle");
+        if let Some(child) = handle.as_mut() {
+            if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                child.kill().map_err(|e| e.to_string())?;
+                child.wait().map_err(|e| e.to_string())?;
+            }
         }
-        set_status(inner, TunnelStatus::new("idle"));
     }
+    *guard = None;
     Ok(())
 }
 
 /// Current tunnel status (polled ~1s by the frontend while active).
-#[tauri::command]
 pub fn tunnel_status() -> TunnelStatus {
     if let Some(inner) = TUNNEL.lock().unwrap().as_ref() {
         return inner.status.lock().unwrap().clone();

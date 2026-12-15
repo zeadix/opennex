@@ -15,6 +15,7 @@ import {
   cursorBySlot,
   cursorRefreshers,
   focusedSlot,
+  inputState,
   registerSocket,
   sockets,
   unregisterSocket,
@@ -120,6 +121,7 @@ function readTerminalTheme() {
 interface StartResult {
   session: string;
   wsPort: number;
+  desktopKey?: string;
   /** 实际启动的程序名(可执行文件名):终端标签按它校正。 */
   shell?: string;
 }
@@ -350,6 +352,7 @@ function WorkspaceTerminalPane({
   useEffect(() => {
     const term = new Terminal({
       fontSize: fontSize ?? 14,
+      lineHeight: 1.2,
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono") || DEFAULT_TERM_FONT,
       cursorBlink: true,
       allowProposedApi: true,
@@ -372,6 +375,13 @@ function WorkspaceTerminalPane({
     searchRef.current = search;
     term.loadAddon(search);
     term.open(hostRef.current!);
+    // 只在普通命令行外留白。备用屏幕占满面板，ResizeObserver 同步 PTY 行列数。
+    const host = hostRef.current!;
+    const bufferChange = term.buffer.onBufferChange(buffer => {
+      const full = buffer.type === "alternate";
+      host.classList.toggle("full-grid", full);
+      term.options.lineHeight = full ? 1 : 1.2;
+    });
     // 调试/测试入口:画布渲染器下 DOM 里不再有逐行节点,回归用例从这里读
     // 行列数、格尺寸和缓冲区文本(见 test/mouse-accuracy.mjs 等)。
     (hostRef.current as any)._opennexTerm = term;
@@ -436,8 +446,15 @@ function WorkspaceTerminalPane({
     });
 
     // 字号/字体变化（font effect 与 Ctrl+滚轮）后的重适配入口：
-    // 执行命令后的延迟历史刷新定时器（IIFE 内登记，清理在这里）。
-    let histRefreshTimer: number | undefined;
+    // 多次刷新、删除交错时仅接受最新请求，避免已删记录重新进入建议。
+    let historyRequest = 0;
+    const refreshHistory = async () => {
+      const request = ++historyRequest;
+      const rows = await invoke<Array<{ id: number; cmd: string; hits: number }>>("get_history", { sessionId: String(sessionId) });
+      if (disposed || request !== historyRequest) return false;
+      historyRef.current = rows;
+      return true;
+    };
     // 几何自愈审计定时器（IIFE 内登记,清理在这里）。
     let auditTimer: number | undefined;
     // xterm textarea 的 focus 同步（IIFE 内异步挂载，清理在这里）。
@@ -466,8 +483,7 @@ function WorkspaceTerminalPane({
     let resizePending = false;
 
     (async () => {
-      invoke<Array<{ id: number; cmd: string; hits: number }>>("get_history", { sessionId: String(sessionId) })
-        .then((h) => { if (!disposed) historyRef.current = h; })
+      refreshHistory()
         .catch(() => {})
         .finally(() => { histLoadingRef.current = false; });
       invoke<string[]>("list_path_commands")
@@ -512,7 +528,7 @@ function WorkspaceTerminalPane({
       // Explicit tab/workspace deletion owns close_session.
       if (disposed) return;
       if (start.shell) onShellStartedRef.current?.(sessionId, start.shell);
-      ws = new WebSocket(`ws://127.0.0.1:${start.wsPort}/ws?session=${start.session}`);
+      ws = new WebSocket(`ws://127.0.0.1:${start.wsPort}/ws?session=${encodeURIComponent(start.session)}&desktop=${encodeURIComponent(start.desktopKey ?? "")}`);
       ws.binaryType = "arraybuffer";
       registerSocket(sessionId, ws);
       ws.onerror = () => {};
@@ -522,6 +538,10 @@ function WorkspaceTerminalPane({
           try {
             const msg = JSON.parse(ev.data);
             if (msg && msg.type === "ptyState") applyPtyState(msg);
+            if (msg?.type === "historyRecorded" && !disposed) {
+              void refreshHistory().catch(() => {});
+              window.dispatchEvent(new CustomEvent("opennex-history-recorded", {detail: sessionId}));
+            }
           } catch {
             /* 非法控制帧:忽略 */
           }
@@ -572,6 +592,12 @@ function WorkspaceTerminalPane({
       // 以非 shell 程序启动的 pane。
       const pty = { known: false, alt: false, fgShell: false, atPrompt: false };
       const rootIsShell = !command?.length || isShellCommand(command?.[0] ?? shell ?? "");
+      inputState.set(sessionId, () => {
+        if (!pty.known || pty.alt || !pty.fgShell || term.buffer.active.type === "alternate") return "busy";
+        if (command?.[0] === "ssh") return "remote";
+        if (!pty.atPrompt) return "busy";
+        return !lineKnown || buf.length ? "append" : "ready";
+      });
       let wasAtPrompt = false;
       let lastFgName = "";
       let fgNameSynced = false;
@@ -630,28 +656,13 @@ function WorkspaceTerminalPane({
             && historyRef.current.length === 0 && !histLoadingRef.current) {
           histEnsuredRef.current = true;
           histLoadingRef.current = true;
-          invoke<Array<{ id: number; cmd: string; hits: number }>>("get_history", { sessionId: String(sessionId) })
-            .then((h) => {
-              historyRef.current = h;
-              updateSuggest();
-            })
+          refreshHistory()
+            .then(updated => { if (updated) updateSuggest(); })
             .catch(() => {})
             .finally(() => {
               histLoadingRef.current = false;
             });
         }
-      };
-      // 执行命令后延迟拉一次历史：后端在输出泵里记录已执行行，历史建议
-      // 立刻能看到刚跑过的命令（此前挂载后从不刷新）。
-      const scheduleHistoryRefresh = () => {
-        window.clearTimeout(histRefreshTimer);
-        histRefreshTimer = window.setTimeout(() => {
-          invoke<Array<{ id: number; cmd: string; hits: number }>>("get_history", { sessionId: String(sessionId) })
-            .then((h) => {
-              historyRef.current = h;
-            })
-            .catch(() => {});
-        }, 600);
       };
       const updateSuggest = () => {
         if (!autoMatchRef.current || suppressMatchRef.current) {
@@ -721,9 +732,6 @@ function WorkspaceTerminalPane({
         lastKeyAt = Date.now();
         for (const ch of data) {
           if (ch === "\r") {
-            // 回车:行结束。在提示符下执行的这行稍后刷新历史,让刚执行的
-            // 命令进入建议源。
-            if (pty.atPrompt) scheduleHistoryRefresh();
             buf = "";
             lineKnown = true;
             lastResetAt = lastKeyAt;
@@ -852,6 +860,12 @@ function WorkspaceTerminalPane({
         if (ws && ws.readyState === WebSocket.OPEN) {
           const bytes = new TextEncoder().encode("\x03");
           ws.send(bytes);
+          if (pty.atPrompt) {
+            buf = "";
+            lineKnown = true;
+            lastResetAt = Date.now();
+            setSuggest(null);
+          }
           if (broadcastGroup.has(sessionId) || broadcastEnabled.value) {
             broadcastInput(sessionId, bytes);
           }
@@ -1010,8 +1024,12 @@ function WorkspaceTerminalPane({
       const onLineSet = (ev: Event) => {
         const d = (ev as CustomEvent).detail ?? {};
         if (d.slot === sessionId) {
-          buf = String(d.text ?? "");
-          lineKnown = true;
+          if (d.append) {
+            if (lineKnown) buf += d.text;
+          } else {
+            buf = String(d.text ?? "");
+            lineKnown = true;
+          }
           // Inserted text must not re-open the auto-match overlay.
           suppressMatchRef.current = true;
           setSuggest(null);
@@ -1020,10 +1038,20 @@ function WorkspaceTerminalPane({
       window.addEventListener("opennex-line-set", onLineSet);
       (hostRef.current as any)._lineSetCleanup = () => window.removeEventListener("opennex-line-set", onLineSet);
       // Alt palette opening closes the auto-match list (exclusive pair).
+      const onHistoryChange = (e: Event) => {
+        const {slot, id} = (e as CustomEvent).detail;
+        if (slot !== sessionId) return;
+        ++historyRequest;
+        historyRef.current = id == null ? [] : historyRef.current.filter(row => row.id !== id);
+        setSuggest(null);
+      };
+      window.addEventListener("opennex-history-changed", onHistoryChange);
       const onCloseSuggest = () => setSuggest(null);
       window.addEventListener("opennex-close-suggest", onCloseSuggest);
-      (hostRef.current as any)._closeSuggestCleanup = () =>
+      (hostRef.current as any)._closeSuggestCleanup = () => {
         window.removeEventListener("opennex-close-suggest", onCloseSuggest);
+        window.removeEventListener("opennex-history-changed", onHistoryChange);
+      };
       (hostRef.current as any)._pokeCleanup = () => {
         if (pokeTimer !== null) window.clearTimeout(pokeTimer);
       };
@@ -1088,6 +1116,7 @@ function WorkspaceTerminalPane({
         hasShown = true;
         // 再次可见(切换标签)时不抢别的输入框的焦点;首次可见(启动、新建
         // 终端、切到还没显示过的标签)则直接聚焦——用户刚明确切到了它。
+        if (document.activeElement?.closest("[data-testid=history-palette]")) return;
         if (!firstShow && isEditableOutsideTerminal(document.activeElement)) return;
         term.focus();
       };
@@ -1280,7 +1309,6 @@ function WorkspaceTerminalPane({
       (hostRef.current as any)?._focusEvtCleanup?.();
       (hostRef.current as any)?._termActionCleanup?.();
       (window as any).__opennexTermActionCleanup?.();
-      window.clearTimeout(histRefreshTimer);
       window.clearInterval(auditTimer);
       window.clearTimeout(thumbTimerCleanup);
       focusCleanup?.();
@@ -1291,6 +1319,7 @@ function WorkspaceTerminalPane({
       unregisterSocket(sessionId);
       ws?.close();
       search.dispose();
+      bufferChange.dispose();
       term.dispose();
       termRef.current = null;
       delete (hostRef.current as any)?._opennexTerm;

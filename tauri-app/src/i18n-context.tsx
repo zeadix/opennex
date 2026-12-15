@@ -11,3 +11,5 @@ export function useI18n() {
   const lang = useContext(LanguageContext);
   return useMemo(() => t(lang), [lang]);
 }
+
+export function useLanguage(){return useContext(LanguageContext);}

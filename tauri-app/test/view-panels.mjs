@@ -59,6 +59,7 @@ for (const engine of ENGINES) {
   const viewBtn = page.locator("button", { hasText: /^视图/ }).first();
   const menuItem = (label) => page.locator("div.top-full.z-50 > div").filter({ hasText: label }).first();
   const openMenu = async () => {
+    await page.locator(".brand-menu").click();
     await viewBtn.click();
     await page.waitForTimeout(220);
   };
@@ -78,7 +79,7 @@ for (const engine of ENGINES) {
         ]),
       ),
     );
-    await viewBtn.click();
+    await page.keyboard.press("Escape");
     await page.waitForTimeout(150);
     return m;
   };
@@ -271,9 +272,9 @@ for (const engine of ENGINES) {
   await page.getByRole("button", { name: "新建终端" }).first().click();
   await page.waitForTimeout(300);
   try {
-    await page.getByText("默认 Shell (bash)").click({ timeout: 1500 });
+    await page.getByRole("button", { name: "默认 Shell (bash)" }).click({ timeout: 1500 });
   } catch {
-    await page.getByText("默认 Shell (bash)").click({ force: true, timeout: 1500 });
+    await page.getByRole("button", { name: "默认 Shell (bash)" }).click({ force: true, timeout: 1500 });
   }
   await page.waitForTimeout(1200);
   const hosts = await page.locator(".term-dock .xterm-helper-textarea").count();

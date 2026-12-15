@@ -1,3 +1,4 @@
+import type { ShellInfo } from "../shells";
 // Dock layout models (flexlayout-react) + persistence.
 // Two top-level panels ONLY: "nav" (workspace navigation) and the
 // workspace area ("term" tab = terminals; other pages open as tabs in
@@ -100,13 +101,13 @@ function mainDefaultJson(): any {
 }
 
 /** Default workspace-area layout with ONE terminal on a fresh slot. */
-function termDefaultJson(slot: number): any {
+function termDefaultJson(slot: number, preferred?: ShellInfo): any {
   return {
     global: {
       tabEnableClose: true,
       tabEnableRename: true, // double-click a terminal tab to rename it
       tabSetEnableDeleteWhenEmpty: true,
-      tabSetEnableMaximize: false,
+      tabSetEnableMaximize: true,
     },
     layout: {
       type: "row",
@@ -125,7 +126,7 @@ function termDefaultJson(slot: number): any {
               component: "termpane",
               enableClose: true,
               enableRenderOnDemand: false,
-              config: { slot },
+              config: preferred ? { slot, command: [preferred.program, ...preferred.args] } : { slot },
             },
           ],
         },
@@ -146,7 +147,8 @@ function jsonHasTermPane(json: any): boolean {
  * one terminal (legacy blobs may carry an empty tabset) and no
  * `selected: -1` tabsets (renders as a black empty area). */
 function prepareTermJson(json: any | undefined, fallbackSlot: () => number): any {
-  let j = json ? deepCopy(json) : termDefaultJson(fallbackSlot());
+  const j = json ? deepCopy(json) : termDefaultJson(fallbackSlot());
+  j.global = { ...j.global, tabSetEnableMaximize: true };
   if (!jsonHasTermPane(j)) {
     const slot = fallbackSlot();
     const set = j.layout?.children?.[0];
@@ -257,8 +259,8 @@ export function mainModelFrom(json: any | undefined): Model {
 }
 
 /** Fresh single-terminal workspace JSON on a globally unique slot. */
-export function newTermJson(): any {
-  return termDefaultJson(nextSlot());
+export function newTermJson(preferred?: ShellInfo): any {
+  return termDefaultJson(nextSlot(), preferred);
 }
 
 /** Does the model contain any terminal pane tab? (legacy layouts saved
@@ -339,8 +341,10 @@ export function mainTabsetId(model: Model): string {
 
 /** Id of the terminal dock's tabset. */
 export function termTabsetId(model: Model): string {
-  const children = (model as any).getRootRow().getChildren();
-  return children[0]?.getId() ?? "";
+  const active = model.getActiveTabset();
+  if (active) return active.getId();
+  const first = collectModelTermSlots(model)[0];
+  return model.getNodeById(`term-${first}`)?.getParent()?.getId() ?? TERM_TABSET_ID;
 }
 
 export function maxTermSlot(term: Model): number {

@@ -12,8 +12,8 @@ import type { Lang } from "../i18n";
 import { panelTitles } from "./titles";
 import { legacyToolPanels } from "./shellState";
 
-export type ToolPanelId = "quick-settings" | "sysmon" | "ai" | "history" | "favorites" | "ssh";
-export const TOOL_PANELS: readonly ToolPanelId[] = ["quick-settings", "sysmon", "ai", "history", "favorites", "ssh"];
+export type ToolPanelId = "quick-settings" | "sysmon" | "ai" | "history" | "favorites" | "ssh" | "remote";
+export const TOOL_PANELS: readonly ToolPanelId[] = ["quick-settings", "sysmon", "ai", "history", "favorites", "ssh", "remote"];
 
 /** 终端工作区标签(component = "term")。 */
 export const TERM_TAB_ID = "tab-term";

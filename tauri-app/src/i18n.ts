@@ -1,3 +1,5 @@
+import { historyTools } from "./locales/historyTools";
+import { historyMessages } from "./locales/historyPalette";
 // i18n: zh defines the base keys; every other dictionary is complete and
 // checked against typeof zh. PARTIALS omits only the base language;
 // adding a language requires a complete dictionary — no call-site changes.
@@ -62,6 +64,8 @@ const zh = {
   idle: "空闲",
   menuWorkspace: "工作空间",
   menuView: "视图",
+  workTools: "工具",
+  paneTab: "新标签", paneRight: "左右分屏", paneBelow: "上下分屏", paneThree: "左一右二",
   menuRemote: "远程控制",
   menuHelp: "帮助",
   saveLayout: "保存布局",
@@ -117,7 +121,7 @@ const zh = {
   searchPh: "搜索…",
   openPalette: "打开指令面板",
   noResults: "无结果",
-  cpPlaceholder: "搜索命令…",
+  cpPlaceholder: "搜索操作…",
   cpEmpty: "无匹配命令",
   cpHint: "↑↓ 选择 · 回车执行 · Esc 关闭",
 };
@@ -164,6 +168,8 @@ const zhTW: typeof zh = {
   idle: "閒置",
   menuWorkspace: "工作空間",
   menuView: "檢視",
+  workTools: "工具",
+  paneTab: "新分頁", paneRight: "左右分割", paneBelow: "上下分割", paneThree: "左一右二",
   menuRemote: "遠端控制",
   menuHelp: "說明",
   saveLayout: "儲存佈局",
@@ -219,7 +225,7 @@ const zhTW: typeof zh = {
   searchPh: "搜尋…",
   openPalette: "開啟指令面板",
   noResults: "無結果",
-  cpPlaceholder: "搜尋命令…",
+  cpPlaceholder: "搜尋操作…",
   cpEmpty: "無相符命令",
   cpHint: "↑↓ 選擇 · Enter 執行 · Esc 關閉",
 };
@@ -265,6 +271,8 @@ const en: typeof zh = {
   idle: "Idle",
   menuWorkspace: "Workspace",
   menuView: "View",
+  workTools: "Tools",
+  paneTab: "New tab", paneRight: "Side by side", paneBelow: "Stacked", paneThree: "One left, two right",
   menuRemote: "Remote control",
   menuHelp: "Help",
   saveLayout: "Save layout",
@@ -318,9 +326,9 @@ const en: typeof zh = {
   agentTitle: "Agent · command planning and execution",
   stableTag: "Stable",
   searchPh: "Search…",
-  openPalette: "Open command palette",
+  openPalette: "Open history and favorites",
   noResults: "No results",
-  cpPlaceholder: "Search commands…",
+  cpPlaceholder: "Search actions…",
   cpEmpty: "No matching commands",
   cpHint: "↑↓ navigate · Enter run · Esc close",
 };
@@ -366,6 +374,8 @@ const de: typeof zh = {
   idle: "Inaktiv",
   menuWorkspace: "Arbeitsbereich",
   menuView: "Ansicht",
+  workTools: "Werkzeuge",
+  paneTab: "Neuer Tab", paneRight: "Nebeneinander", paneBelow: "Übereinander", paneThree: "Links eins, rechts zwei",
   menuRemote: "Fernsteuerung",
   menuHelp: "Hilfe",
   saveLayout: "Layout speichern",
@@ -419,9 +429,9 @@ const de: typeof zh = {
   agentTitle: "Agent · Befehle planen und ausführen",
   stableTag: "Stabile Version",
   searchPh: "Suchen…",
-  openPalette: "Befehlspalette öffnen",
+  openPalette: "Verlauf und Favoriten öffnen",
   noResults: "Keine Treffer",
-  cpPlaceholder: "Befehle suchen…",
+  cpPlaceholder: "Aktionen suchen…",
   cpEmpty: "Keine passenden Befehle",
   cpHint: "↑↓ wählen · Enter ausführen · Esc schließen",
 };
@@ -467,6 +477,8 @@ const fr: typeof zh = {
   idle: "Inactif",
   menuWorkspace: "Espace de travail",
   menuView: "Affichage",
+  workTools: "Outils",
+  paneTab: "Nouvel onglet", paneRight: "Côte à côte", paneBelow: "Superposés", paneThree: "Un à gauche, deux à droite",
   menuRemote: "Contrôle à distance",
   menuHelp: "Aide",
   saveLayout: "Enregistrer la disposition",
@@ -520,9 +532,9 @@ const fr: typeof zh = {
   agentTitle: "Agent · planification et exécution de commandes",
   stableTag: "Version stable",
   searchPh: "Rechercher…",
-  openPalette: "Ouvrir la palette",
+  openPalette: "Ouvrir l’historique et les favoris",
   noResults: "Aucun résultat",
-  cpPlaceholder: "Rechercher des commandes…",
+  cpPlaceholder: "Rechercher des actions…",
   cpEmpty: "Aucune commande correspondante",
   cpHint: "↑↓ naviguer · Entrée exécuter · Échap fermer",
 };
@@ -568,6 +580,8 @@ const ja: typeof zh = {
   idle: "アイドル",
   menuWorkspace: "ワークスペース",
   menuView: "表示",
+  workTools: "ツール",
+  paneTab: "新規タブ", paneRight: "左右に分割", paneBelow: "上下に分割", paneThree: "左に1つ、右に2つ",
   menuRemote: "リモート操作",
   menuHelp: "ヘルプ",
   saveLayout: "レイアウトを保存",
@@ -621,9 +635,9 @@ const ja: typeof zh = {
   agentTitle: "エージェント · コマンドの計画と実行",
   stableTag: "安定版",
   searchPh: "検索…",
-  openPalette: "履歴パレットを開く",
+  openPalette: "履歴とお気に入りを開く",
   noResults: "該当なし",
-  cpPlaceholder: "コマンドを検索…",
+  cpPlaceholder: "操作を検索…",
   cpEmpty: "一致するコマンドなし",
   cpHint: "↑↓ 選択 · Enter 実行 · Esc 閉じる",
 };
@@ -669,6 +683,8 @@ const it: typeof zh = {
   idle: "Inattivo",
   menuWorkspace: "Area di lavoro",
   menuView: "Vista",
+  workTools: "Strumenti",
+  paneTab: "Nuova scheda", paneRight: "Affiancati", paneBelow: "Sovrapposti", paneThree: "Uno a sinistra, due a destra",
   menuRemote: "Controllo remoto",
   menuHelp: "Guida",
   saveLayout: "Salva layout",
@@ -722,9 +738,9 @@ const it: typeof zh = {
   agentTitle: "Agente · pianificazione ed esecuzione comandi",
   stableTag: "Stabile",
   searchPh: "Cerca…",
-  openPalette: "Apri palette comandi",
+  openPalette: "Apri cronologia e preferiti",
   noResults: "Nessun risultato",
-  cpPlaceholder: "Cerca comandi…",
+  cpPlaceholder: "Cerca azioni…",
   cpEmpty: "Nessun comando corrispondente",
   cpHint: "↑↓ seleziona · Invio esegui · Esc chiudi",
 };
@@ -770,6 +786,8 @@ const ko: typeof zh = {
   idle: "유휴",
   menuWorkspace: "작업 공간",
   menuView: "보기",
+  workTools: "도구",
+  paneTab: "새 탭", paneRight: "좌우 분할", paneBelow: "상하 분할", paneThree: "왼쪽 하나, 오른쪽 두 개",
   menuRemote: "원격 제어",
   menuHelp: "도움말",
   saveLayout: "레이아웃 저장",
@@ -823,9 +841,9 @@ const ko: typeof zh = {
   agentTitle: "에이전트 · 명령 계획 및 실행",
   stableTag: "안정 버전",
   searchPh: "검색…",
-  openPalette: "명령 팔레트 열기",
+  openPalette: "기록 및 즐겨찾기 열기",
   noResults: "결과 없음",
-  cpPlaceholder: "명령 검색…",
+  cpPlaceholder: "작업 검색…",
   cpEmpty: "일치하는 명령 없음",
   cpHint: "↑↓ 선택 · Enter 실행 · Esc 닫기",
 };
@@ -871,6 +889,8 @@ const hi: typeof zh = {
   idle: "निष्क्रिय",
   menuWorkspace: "कार्यक्षेत्र",
   menuView: "दृश्य",
+  workTools: "उपकरण",
+  paneTab: "नया टैब", paneRight: "अगल-बगल", paneBelow: "ऊपर-नीचे", paneThree: "बाएँ एक, दाएँ दो",
   menuRemote: "रिमोट नियंत्रण",
   menuHelp: "सहायता",
   saveLayout: "लेआउट सहेजें",
@@ -924,9 +944,9 @@ const hi: typeof zh = {
   agentTitle: "एजेंट · कमांड की योजना और निष्पादन",
   stableTag: "स्थिर संस्करण",
   searchPh: "खोजें…",
-  openPalette: "कमांड पैलेट खोलें",
+  openPalette: "इतिहास और पसंदीदा खोलें",
   noResults: "कोई परिणाम नहीं",
-  cpPlaceholder: "कमांड खोजें…",
+  cpPlaceholder: "कार्रवाइयाँ खोजें…",
   cpEmpty: "कोई कमांड मेल नहीं खाती",
   cpHint: "↑↓ चुनें · Enter चलाएँ · Esc बंद करें",
 };
@@ -936,7 +956,7 @@ const PARTIALS: Partial<Record<Lang, typeof zh>> = {
 };
 
 export function t(lang: Lang) {
-  return { ...zh, ...(PARTIALS[lang] ?? {}), ...chromeMessages[lang], ...settingsMessages[lang], ...toolsMessages[lang] };
+  return { ...zh, ...(PARTIALS[lang] ?? {}), ...chromeMessages[lang], ...settingsMessages[lang], ...toolsMessages[lang], ...historyMessages[lang], ...historyTools(lang) };
 }
 
 export function fmt(s: string, vars: Record<string, string | number>): string {

@@ -76,6 +76,7 @@ export function registerSocket(slot: number, ws: WebSocket) {
 }
 
 export function unregisterSocket(slot: number) {
+  inputState.delete(slot);
   sockets.delete(slot);
 }
 
@@ -97,4 +98,33 @@ export function broadcastInput(fromSlot: number, data: Uint8Array) {
     if (sendTo(slot, data)) sent = true;
   }
   return sent;
+}
+
+export type InputState = "ready" | "append" | "remote" | "busy";
+export const inputState = new Map<number, () => InputState>();
+export const unsafeCommand = (text: string) => !text.trim() || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text);
+
+export function insertCommand(slot: number, text: string, confirmed?: InputState) {
+  if (unsafeCommand(text)) return "unsafe";
+  if (broadcastEnabled.value) return "broadcast";
+  const host = document.querySelector<HTMLElement>(`[data-term-slot="${slot}"]`);
+  if (
+    !slot ||
+    slot !== focusedSlot.value ||
+    !host?.getClientRects().length ||
+    getComputedStyle(host).visibility === "hidden" ||
+    host.closest("[data-workspace-locked]")
+  ) {
+    return "unavailable";
+  }
+  if (sockets.get(slot)?.readyState !== WebSocket.OPEN) return "unavailable";
+  const state = inputState.get(slot)?.() ?? "busy";
+  if (state === "busy" || (state !== "ready" && state !== confirmed)) return state;
+  try {
+    if (!sendTo(slot, new TextEncoder().encode(text))) return "unavailable";
+  } catch {
+    return "unavailable";
+  }
+  window.dispatchEvent(new CustomEvent("opennex-line-set", { detail: { slot, text, append: true } }));
+  return "ok";
 }

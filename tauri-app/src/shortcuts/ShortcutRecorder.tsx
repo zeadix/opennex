@@ -1,4 +1,4 @@
-import { useI18n } from '../i18n-context';
+import { useI18n } from "../i18n-context";
 import { useEffect, useState } from "react";
 import { eventToBinding } from "./shortcuts";
 
@@ -16,33 +16,44 @@ export default function ShortcutRecorder({
 }) {
   const T = useI18n();
   const [recording, setRecording] = useState(false);
-  const [captured, setCaptured] = useState<string | null>(null);
 
   useEffect(() => {
     if (!recording) return;
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (["Control", "Alt", "Meta", "Shift"].includes(e.key)) return;
       // Escape 取消录制(不改变现有绑定)。
       if (e.key === "Escape") {
         setRecording(false);
-        setCaptured(null);
+
         return;
       }
       const b = eventToBinding(e);
       if (b) {
         onChange(b);
-        setCaptured(b);
+
+        setRecording(false);
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      if (["Control", "Alt", "Meta", "Shift"].includes(e.key)) {
+        onChange(e.key === "Control" ? "Ctrl" : e.key);
         setRecording(false);
       }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", up, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", up, true);
+    };
   }, [recording, onChange]);
 
-  const shown = recording ? T.sPressKeys : (captured ?? (binding || "—"));
+  const shown = recording ? T.sPressKeys : binding || "—";
   return (
     <button
+      data-recording={recording || undefined}
       onClick={() => setRecording(true)}
       className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors ${
         recording

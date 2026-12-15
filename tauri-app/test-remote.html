@@ -7,7 +7,7 @@
       window.__TAURI_INTERNALS__ = {
         invoke(cmd) {
           if (cmd === "remote_info")
-            return Promise.resolve({ url: "http://192.168.1.100:8422/remote", lanIp: "192.168.1.100", port: 8422 });
+            return Promise.resolve({ state:"ready",mode:location.search?"wan":"lan",workspace:1,slots:["1"],readonly:true,url:location.search?"https://demo-example.trycloudflare.com/remote?k=demo":"http://192.168.1.100:8422/remote?k=demo",lanIp:"192.168.1.100",port:8422 });
           if (cmd === "tunnel_status")
             return Promise.resolve({ state: "ready", progress: 1, url: "https://demo-example.trycloudflare.com" });
           return Promise.resolve(null);

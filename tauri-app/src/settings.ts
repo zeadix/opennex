@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 export interface Settings {
   shell: string;
+  shellArgs?: string[];
   fontSize: number;
   /** Auto-match command suggestions while typing (egui: auto_match_command). */
   autoMatch: boolean;

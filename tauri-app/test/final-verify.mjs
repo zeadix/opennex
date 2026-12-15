@@ -23,8 +23,8 @@ await page.waitForTimeout(9000);
 // 建第二个终端并纵向分屏
 await page.getByRole("button", { name: "新建终端" }).click();
 await page.waitForTimeout(300);
-try { await page.getByText("默认 Shell (bash)").click({ timeout: 1500 }); }
-catch { await page.getByText("默认 Shell (bash)").click({ force: true, timeout: 1500 }); }
+try { await page.getByRole("button", { name: "默认 Shell (bash)" }).click({ timeout: 1500 }); }
+catch { await page.getByRole("button", { name: "默认 Shell (bash)" }).click({ force: true, timeout: 1500 }); }
 await page.waitForTimeout(2000);
 const tab = page.locator(".flexlayout__tab_button", { hasText: "bash 2" }).first();
 const tb = await tab.boundingBox();

@@ -17,7 +17,8 @@ await page.waitForTimeout(2500);
 // 打开快捷设置的下拉(聚焦态截图用 hover) + 整体截图
 await page.locator("select").first?.();
   // 视图菜单 → 快捷设置
-  await page.getByRole("button", { name: "视图" }).click();
+  await page.locator(".brand-menu").click();
+await page.getByRole("button", { name: "视图" }).click();
   await page.waitForTimeout(300);
   await page.getByText("快捷设置", { exact: true }).first().click();
   await page.waitForTimeout(500);

@@ -2,120 +2,121 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="referrer" content="no-referrer">
 <title>OpenNex Remote</title>
 <link rel="stylesheet" href="/remote/xterm.css">
 <style>
-  html,body{height:100%;margin:0;background:#0b0e14;color:#d6dbe6;font-family:system-ui,sans-serif}
-  #term{position:absolute;inset:44px 0 52px 0;padding:4px}
-  #bar{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;gap:8px;padding:0 10px;background:#10141b;border-bottom:1px solid #222a38}
-  #bar select{background:#171c26;color:#d6dbe6;border:1px solid #222a38;border-radius:6px;padding:6px;font-size:13px}
-  #bar span{font-size:12px;color:#8b93a5}
-  #inputrow{position:absolute;bottom:0;left:0;right:0;height:52px;display:flex;gap:8px;padding:8px 10px;background:#10141b;border-top:1px solid #222a38}
-  #cmd{flex:1;background:#0b0e14;border:1px solid #222a38;border-radius:8px;color:#d6dbe6;padding:8px 12px;font-family:monospace;font-size:14px;outline:none}
-  #send{background:#23465c;color:#4fc3f7;border:none;border-radius:8px;padding:0 18px;font-size:14px}
-  #send:active{filter:brightness(1.4)}
-  #keys{position:absolute;bottom:52px;left:0;right:0;display:flex;gap:6px;overflow-x:auto;padding:6px 10px;background:#0d1119;border-top:1px solid #1a2130}
-  #keys button{flex-shrink:0;background:#171c26;color:#d6dbe6;border:1px solid #222a38;border-radius:6px;padding:7px 12px;font-family:monospace;font-size:12px}
-  #keys button:active{background:#23465c}
-  #term{inset:44px 0 104px 0}
+:root{color-scheme:light dark;--paper:white;--bg:#f6f7f9;--text:#242933;--dim:#647080;--border:#dfe3e7;--accent:#c54113;--success:#147a48}
+@media(prefers-color-scheme:dark){:root{--paper:#22262e;--bg:#2c313b;--text:#e6eaf1;--dim:#afb9ca;--border:#424954;--accent:#75bfff;--success:#8cdaa9}}
+*{box-sizing:border-box}
+body{margin:0;font:13px system-ui,sans-serif;background:var(--paper);color:var(--text);display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;padding-top:env(safe-area-inset-top)}
+header,footer,#keys,#bar,form{display:flex;gap:8px;align-items:center}
+header{padding:10px 14px;background:var(--bg);border-bottom:1px solid var(--border);flex-wrap:wrap}
+header strong{font-size:16px;letter-spacing:-.4px}
+#status{margin-left:auto;color:var(--dim)}
+#status[data-live=true]{color:var(--success)}
+#bar{width:100%;color:var(--dim)}
+button,select,input{font:inherit;border:1px solid var(--border);background:var(--paper);color:var(--text);padding:8px 11px;border-radius:8px;min-width:0;min-height:38px}
+button:disabled{opacity:.5}
+select,input{flex:1}
+#term{flex:1;min-height:0;padding:6px;overflow:hidden}
+footer{flex-direction:column;align-items:stretch;background:var(--bg);border-top:1px solid var(--border);padding:9px 10px calc(10px + env(safe-area-inset-bottom))}
+#keys{overflow-x:auto}
+#keys button{flex:none;font:14px monospace;min-width:42px}
+input{font:16px monospace}
+#send,#retry{background:var(--accent);color:var(--paper);border:0}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
-<div id="bar">
-  <span>OpenNex 远程</span>
-  <select id="sessionSel"></select>
-</div>
+<header><strong>OpenNex</strong><span id="status" role="status"></span><button id="retry" hidden></button>
+<div id="bar"><select id="sessionSel" aria-label="Terminal"></select><span id="permission"></span></div></header>
 <div id="term"></div>
-<div id="keys">
-  <button data-k="\u001b">Esc</button>
-  <button data-k="\t">Tab</button>
-  <button data-k="\u0003">^C</button>
-  <button data-k="\u0004">^D</button>
-  <button data-k="\u001b[A">↑</button>
-  <button data-k="\u001b[B">↓</button>
-  <button data-k="\u001b[D">←</button>
-  <button data-k="\u001b[C">→</button>
-  <button data-k="\u001b[3~">Del</button>
-  <button data-k="\u001b[H">Home</button>
-  <button data-k="\u001b[F">End</button>
-</div>
-<div id="inputrow">
-  <input id="cmd" placeholder="输入命令（回车执行）" autocomplete="off">
-  <button id="send">执行</button>
-</div>
+<footer hidden>
+<div id="keys"></div>
+<form><input id="cmd" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button id="send"></button></form>
+</footer>
 <script src="/remote/xterm.js"></script>
 <script src="/remote/fit.js"></script>
 <script>
-(function(){
-  const params = new URLSearchParams(location.search);
-  const myToken = params.get("k") || "";
-  const term = new window.Terminal({ fontSize: 13, theme: { background: "#0b0e14", foreground: "#d6dbe6", cursor: "#4fc3f7" } });
-  const fit = new window.FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(document.getElementById("term"));
-  term.writeln("\x1b[90m连接中…\x1b[0m");
-  function doFit() {
-    try { fit.fit(); if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows })); } catch (e) {}
-  }
-  window.addEventListener("resize", doFit);
-  new ResizeObserver(doFit).observe(document.getElementById("term"));
-  let ws = null, cur = "";
-  async function loadSessions() {
-    try {
-      const r = await fetch("/remote/sessions?k=" + encodeURIComponent(myToken));
-      if (!r.ok) {
-        term.writeln("\u001b[31m会话列表获取失败（HTTP " + r.status + "，令牌可能已失效，请重新扫码）\u001b[0m");
-        return [];
-      }
-      // 后端返回 {sessions:[...]}；兼容裸数组
-      const data = await r.json();
-      const list = Array.isArray(data) ? data : (data && Array.isArray(data.sessions) ? data.sessions : []);
-      const sel = document.getElementById("sessionSel");
-      sel.innerHTML = "";
-      list.forEach((s) => {
-        const o = document.createElement("option");
-        o.value = s.id; o.textContent = s.name;
-        sel.appendChild(o);
-      });
-      if (!list.length) {
-        term.writeln("\u001b[33m当前没有正在运行的终端会话——请先在软件里新建终端\u001b[0m");
-      }
-      return list;
-    } catch (e) {
-      term.writeln("\u001b[31m会话列表获取失败：" + e + "\u001b[0m");
-      return [];
-    }
-  }
-  function attach(sessionId) {
-    if (ws) { ws.onclose = null; ws.close(); }
-    term.reset();
-    cur = sessionId;
-    ws = new WebSocket(((location.protocol === "https:") ? "wss://" : "ws://") + location.host + "/ws?session=" + sessionId + "&k=" + encodeURIComponent(myToken));
-    ws.binaryType = "arraybuffer";
-    // 二进制帧 = 终端输出;文本帧 = 控制消息(前台状态等),远程页不使用
-  ws.onmessage = (e) => { if (typeof e.data !== "string") term.write(new Uint8Array(e.data)); };
-    ws.onopen = () => { doFit(); term.scrollToBottom(); };
-    ws.onclose = () => { term.writeln("\u001b[90m\r\n[连接已断开——会话可能已关闭，刷新页面重试]\u001b[0m"); };
-    term.onData((d) => { if (ws && ws.readyState === 1) ws.send(new TextEncoder().encode(d)); });
-  }
-  document.getElementById("sessionSel").addEventListener("change", (e) => attach(e.target.value));
-  function runCmd() {
-    const v = document.getElementById("cmd").value;
-    if (!v) return;
-    if (ws && ws.readyState === 1) ws.send(new TextEncoder().encode(v + "\r"));
-    document.getElementById("cmd").value = "";
-  }
-  document.getElementById("send").addEventListener("click", runCmd);
-  document.querySelectorAll("#keys button").forEach((b) => {
-    b.addEventListener("click", () => {
-      const k = b.getAttribute("data-k").replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
-      if (ws && ws.readyState === 1) ws.send(new TextEncoder().encode(k));
-      term.focus();
-    });
-  });
-  document.getElementById("cmd").addEventListener("keydown", (e) => { if (e.key === "Enter") runCmd(); });
-  loadSessions().then((list) => { if (list.length) attach(list[0].id); });
+(()=>{
+ const $=id=>document.getElementById(id);
+ const lang=navigator.language.toLowerCase();
+ const labels={
+ zh:"连接中…|已连接|连接已断开|共享已结束，请重新扫码|重新连接|仅查看|允许操作|输入指令|执行|切换终端会清除未发送的输入，继续吗？",
+ tw:"連線中…|已連線|連線中斷|共享已結束，請重新掃碼|重新連線|僅檢視|允許操作|輸入指令|執行|切換會清除未送出的輸入，繼續嗎？",
+ en:"Connecting…|Connected|Disconnected|Sharing ended. Scan again.|Reconnect|View only|Control|Enter command|Run|Discard the unsent command and switch?",
+ fr:"Connexion…|Connecté|Déconnecté|Partage arrêté. Rescannez.|Reconnecter|Lecture seule|Contrôle|Commande|Exécuter|Abandonner la saisie et changer ?",
+ de:"Verbinde…|Verbunden|Getrennt|Freigabe beendet. Neu scannen.|Verbinden|Nur lesen|Steuern|Befehl|Start|Eingabe verwerfen und wechseln?",
+ it:"Connessione…|Connesso|Disconnesso|Condivisione finita. Scansiona di nuovo.|Riconnetti|Sola lettura|Controllo|Comando|Esegui|Scartare il testo e cambiare?",
+ ja:"接続中…|接続済み|切断|共有終了。再スキャンしてください|再接続|表示のみ|操作可能|コマンド|実行|入力を破棄して切り替えますか？",
+ ko:"연결 중…|연결됨|연결 끊김|공유 종료. 다시 스캔하세요.|다시 연결|보기 전용|제어 허용|명령 입력|실행|입력을 지우고 전환할까요?",
+ hi:"जुड़ रहा है…|जुड़ा|डिस्कनेक्ट|साझाकरण बंद। दोबारा स्कैन करें।|फिर जोड़ें|केवल देखें|नियंत्रण|कमांड लिखें|चलाएँ|इनपुट हटाकर बदलें?"
+ };
+ const [joining,live,offline,ended,retry,view,control,placeholder,run,discard]=(labels[/^zh-(tw|hk|hant)/.test(lang)?"tw":lang.slice(0,2)]||labels.en).split("|");
+ document.documentElement.lang=lang;
+ const key=encodeURIComponent(new URLSearchParams(location.search).get("k")||"");
+ const sel=$("sessionSel"),input=$("cmd"),status=$("status"),footer=document.querySelector("footer");
+ $("retry").textContent=retry;input.placeholder=placeholder;$("send").textContent=run;
+ const color=k=>getComputedStyle(document.documentElement).getPropertyValue("--"+k).trim();
+ const theme=()=>({background:color("paper"),foreground:color("text"),cursor:color("accent")});
+ const term=new window.Terminal({fontSize:13,theme:theme(),disableStdin:true});
+ const fit=new window.FitAddon.FitAddon();term.loadAddon(fit);term.open($("term"));
+ matchMedia("(prefers-color-scheme:dark)").addEventListener("change",()=>term.options.theme=theme());
+ let socket,cur="",readonly=true,composing=false;
+ function state(label,up=false){
+   status.textContent=label;status.dataset.live=up;
+   $("retry").hidden=label!==offline;
+   term.options.disableStdin=!up||readonly;
+   for(const el of footer.querySelectorAll("button,input"))el.disabled=!up;
+ }
+ function resize(){fit.fit();}
+ new ResizeObserver(resize).observe($("term"));
+ if(window.visualViewport){
+   const adapt=()=>document.body.style.height=visualViewport.height+"px";
+   visualViewport.addEventListener("resize",adapt);adapt();
+ }
+ function send(text){
+   if(readonly||socket?.readyState!==WebSocket.OPEN)return false;
+   socket.send(new TextEncoder().encode(text));return true;
+ }
+ term.onData(send);
+ function attach(id){
+   if(socket){socket.onmessage=socket.onclose=socket.onopen=null;socket.close();}
+   state(joining);cur=id;term.reset();
+   const url=(location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?session="+encodeURIComponent(id)+"&k="+key;
+   socket=new WebSocket(url);socket.binaryType="arraybuffer";
+   socket.onmessage=e=>{if(typeof e.data!=="string")term.write(new Uint8Array(e.data));};
+   socket.onopen=()=>{state(live,true);resize();term.scrollToBottom();};
+   socket.onclose=()=>state(offline);
+ }
+ async function connect(){
+   state(joining);sel.disabled=true;
+   try{
+     const res=await fetch("/remote/sessions?k="+key,{cache:"no-store"});
+     if(res.status===401){term.reset();footer.hidden=true;state(ended);return;}
+     if(!res.ok)throw Error();
+     const data=await res.json();readonly=data.readonly!==false;
+     footer.hidden=readonly;$("permission").textContent=readonly?view:control;
+     sel.replaceChildren(...data.sessions.map(s=>new Option(s.name+" · #"+s.id,s.id)));
+     if(!sel.options.length){state(ended);return;}
+     sel.disabled=sel.options.length===1;
+     if(cur)sel.value=cur;
+     if(!sel.value){state(ended);return;}
+     attach(sel.value);
+   }catch{state(offline);}
+ }
+ $("retry").onclick=connect;
+ sel.onchange=()=>{if(input.value&&!confirm(discard)){sel.value=cur;return;} input.value="";attach(sel.value);};
+ const keys={Esc:"\x1b",Tab:"\t","Ctrl+C":"\x03","↑":"\x1b[A","↓":"\x1b[B","←":"\x1b[D","→":"\x1b[C",Del:"\x1b[3~",Home:"\x1b[H",End:"\x1b[F","Ctrl+D":"\x04"};
+ for(const [name,value] of Object.entries(keys)){
+   const b=document.createElement("button");b.textContent=name;b.onclick=()=>send(value);$("keys").appendChild(b);
+ }
+ input.oncompositionstart=()=>composing=true;input.oncompositionend=()=>composing=false;
+ input.onkeydown=e=>{if(e.key==="Enter"&&(e.isComposing||composing||e.keyCode===229||e.repeat))e.preventDefault();};
+ document.querySelector("form").onsubmit=e=>{e.preventDefault();if(!composing&&input.value&&send(input.value+"\r"))input.value="";};
+ connect();
 })();
 </script>
 </body>

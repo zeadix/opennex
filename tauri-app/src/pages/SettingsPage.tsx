@@ -5,7 +5,7 @@ import type { Lang } from "../i18n";
 import ShortcutRecorder from "../shortcuts/ShortcutRecorder";
 import FontSelect, { FontOption } from "../components/FontSelect";
 import { focusedSlot } from "../terminal/registry";
-import type { ShellInfo } from "../shells";
+import { selectedShell, shellKey, type ShellInfo } from "../shells";
 import { invoke } from "../terminal/tauri";
 import { confirm } from "../confirm";
 import {
@@ -213,14 +213,18 @@ export default function SettingsPage({
   const conflictOf = (action: ShortcutAction, binding: string): ShortcutAction | null => {
     if (!binding) return null;
     for (const [other, b] of Object.entries(shortcuts) as [ShortcutAction, string][]) {
+      if (action.startsWith("palette") !== other.startsWith("palette") &&
+          ![action,other].some(id=>id==="historyMenu" || id==="commandPalette")) continue;
       if (other !== action && b === binding) return other;
     }
     return null;
   };
   const updateShortcut = (action: ShortcutAction, binding: string) => {
+    if (action.startsWith("palette") && !/^(Tab|F\d+|(?:Ctrl|Alt|Meta)\+.+)$/.test(binding)) return;
     if (conflictOf(action, binding)) return; // 冲突:标红并拒绝保存
     const next = { ...shortcuts, [action]: binding };
     setShortcuts(next);
+    setScheme("custom");
     saveShortcuts(next); // 缺省 scheme = custom
     invalidateShortcutsCache();
   };
@@ -316,12 +320,12 @@ export default function SettingsPage({
                   ) : (
                     <div className="space-y-1.5">
                       {shells.map((sh) => (
-                        <label key={sh.program} className="flex cursor-pointer items-center gap-2.5 text-[13px]">
+                        <label key={shellKey(sh)} className="flex cursor-pointer items-center gap-2.5 text-[13px]">
                           <input
                             type="radio"
                             name="shell"
-                            checked={settings.shell === sh.program}
-                            onChange={() => onSettings({ shell: sh.program })}
+                            checked={selectedShell(shells, settings) === sh}
+                            onChange={() => onSettings({ shell: sh.program, shellArgs: sh.args })}
                             className="accent-[var(--accent)]"
                           />
                           <span className="text-[12px]">{sh.name}</span>
