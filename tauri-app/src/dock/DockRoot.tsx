@@ -52,7 +52,7 @@ export default function DockRoot({
   lang,
   onLang,
   fontSize,
-  onFontSize,
+  onFontStep,
   onOpenPage,
   onAddTerminal,
   shells,
@@ -90,7 +90,7 @@ export default function DockRoot({
   lang: Lang;
   onLang: (l: Lang) => void;
   fontSize: number;
-  onFontSize?: (size: number) => void;
+  onFontStep?: (delta: number) => void;
   onOpenPage: (p: Page) => void;
   onAddTerminal: (sh: ShellInfo | null, host: SshHost | undefined, target: PickerTarget) => void;
   shells: ShellInfo[];
@@ -360,7 +360,7 @@ export default function DockRoot({
           suggestSource={settings.suggestSource}
           followCursor={settings.followCursor}
           copyOnSelect={settings.copyOnSelect}
-          onFontSize={onFontSize}
+          onFontStep={onFontStep}
           onAutoName={onAutoName}
           onShellStarted={onShellStarted}
         />

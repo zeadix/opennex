@@ -558,12 +558,12 @@ img, svg { -webkit-user-drag: none; }
 .shell-choice { padding: 0 7px; min-height: 34px; font-size: 12.5px; font-weight: 500; }
 .shell-choice small { font: 11px var(--mono); }
 .term-dock .flexlayout__tab { background: var(--term-background); container-type: inline-size; }
-.term-dock .term-host:not(.full-grid) { inset: 17px 18px; }
+.term-dock .term-host { inset: 17px 18px; }
 .term-dock .flexlayout__tab_button--selected:has(.term-symbol) { font-weight: 600; }
 .term-dock .flexlayout__tab_toolbar { gap: 4px; }
 @container (max-width: 460px) {
-  .term-dock .term-host:not(.full-grid) { inset: 13px 12px; }
+  .term-dock .term-host { inset: 13px 12px; }
 }
 @container (max-width: 260px) {
-  .term-dock .term-host:not(.full-grid) { inset: 4px; }
+  .term-dock .term-host { inset: 4px; }
 }

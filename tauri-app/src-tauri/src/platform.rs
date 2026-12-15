@@ -12,6 +12,19 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// sysinfo 在 Windows 读取 CurrentBuildNumber。xterm 根据该值区分新旧
+/// ConPTY 的换行、回滚区处理。其他系统保持原有 VT 行为。
+pub fn conpty_build() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        sysinfo::System::kernel_version()?.parse().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// 一个可创建的终端 shell:展示名 + 程序 + 启动参数。
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct ShellInfo {

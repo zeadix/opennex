@@ -37,6 +37,7 @@ static SYS: StdOnceLock<Mutex<sysinfo::System>> = StdOnceLock::new();
 pub struct PtyState {
     /// 备用屏幕(全屏 TUI:opencode / vim / htop…)是否激活
     pub alt_screen: bool,
+    pub grid: (u16, u16),
     /// shell 自身是否在前台(= 用户正对着 shell 提示符)。有任何子进程占着
     /// 前台(无论是否切屏:python REPL、claude 等)即为 false。Unix 问内核的
     /// 前台进程组;Windows 先看进程树、再由辅助进程确认该进程挂在 shell 的
@@ -59,6 +60,8 @@ impl PtyState {
     fn frame(&self) -> String {
         json!({
             "type": "ptyState",
+            "cols": self.grid.0,
+            "rows": self.grid.1,
             "alt": self.alt_screen,
             "fgShell": self.shell_foreground,
             "atPrompt": self.at_prompt(),
@@ -72,6 +75,7 @@ impl PtyState {
 /// `update` 串行化——两个写者(输出泵、前台轮询)交错时推送的快照才一致。
 struct PtyFlags {
     update: Mutex<()>,
+    grid: Mutex<(u16, u16)>,
     alt_screen: std::sync::atomic::AtomicBool,
     shell_fg: std::sync::atomic::AtomicBool,
     private_input: std::sync::atomic::AtomicBool,
@@ -86,6 +90,7 @@ impl Default for PtyFlags {
         let (tx, _) = tokio::sync::broadcast::channel(16);
         Self {
             update: Mutex::new(()),
+            grid: Mutex::new((80, 24)),
             alt_screen: std::sync::atomic::AtomicBool::new(false),
             shell_fg: std::sync::atomic::AtomicBool::new(true),
             private_input: std::sync::atomic::AtomicBool::new(false),
@@ -103,6 +108,7 @@ impl PtyFlags {
     fn snapshot(&self) -> PtyState {
         use std::sync::atomic::Ordering::Relaxed;
         PtyState {
+            grid: *self.grid.lock().unwrap(),
             alt_screen: self.alt_screen.load(Relaxed),
             shell_foreground: self.shell_fg.load(Relaxed) && !self.private_input.load(Relaxed),
             fg_name: self.fg_name.lock().unwrap().clone(),
@@ -115,6 +121,10 @@ impl PtyFlags {
         self.shell_fg.load(Relaxed)
             && !self.alt_screen.load(Relaxed)
             && !self.private_input.load(Relaxed)
+    }
+
+    fn set_grid(&self, cols: u16, rows: u16) {
+        self.change(|f| *f.grid.lock().unwrap() = (cols, rows));
     }
 
     fn set_private_input(&self, v: bool) {
@@ -673,6 +683,10 @@ fn spawn_pty(
     shell: Option<String>,
     cwd: Option<String>,
 ) -> Result<(), String> {
+    // Windows ConPTY uses signed 16-bit COORD. Never start a zero-size PTY.
+    if !valid_grid(cols, rows) {
+        return Err("invalid terminal size".into());
+    }
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -689,6 +703,10 @@ fn spawn_pty(
         _ => (default_shell.as_str(), platform::shell_args(&default_shell)),
     };
     let mut cmd = CommandBuilder::new(program);
+    // Launching from another terminal may export its dimensions. They take
+    // precedence over the new PTY in some shells and full-screen programs.
+    cmd.env_remove("COLUMNS");
+    cmd.env_remove("LINES");
     for arg in &args {
         cmd.arg(arg);
     }
@@ -728,6 +746,7 @@ fn spawn_pty(
     let child_pid = child.process_id().unwrap_or(0);
     let exit_status: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let flags = Arc::new(PtyFlags::new());
+    flags.set_grid(cols, rows);
     sessions.insert_named(
         session_id.clone(),
         display_name,
@@ -1085,7 +1104,50 @@ mod startup_activity_tests {
     }
 }
 
-async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: String, readonly: bool) {
+enum Client {
+    Desktop,
+    Remote { readonly: bool },
+}
+
+impl PtySession {
+    fn resize_grid(&self, cols: u16, rows: u16) -> bool {
+        let master = self.master.lock().unwrap();
+        let same = master
+            .get_size()
+            .is_ok_and(|s| (s.cols, s.rows) == (cols, rows));
+        if !same
+            && master
+                .resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .is_err()
+        {
+            return false;
+        }
+        self.flags.set_grid(cols, rows);
+        true
+    }
+}
+
+fn valid_grid(cols: u16, rows: u16) -> bool {
+    (2..=32767).contains(&cols) && (1..=32767).contains(&rows)
+}
+
+fn resize_request(text: &str) -> Option<(u16, u16)> {
+    let v = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    if v["type"] != "resize" {
+        return None;
+    }
+    let cols = u16::try_from(v["cols"].as_u64()?).ok()?;
+    let rows = u16::try_from(v["rows"].as_u64()?).ok()?;
+    valid_grid(cols, rows).then_some((cols, rows))
+}
+
+async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: String, client: Client) {
+    let readonly = matches!(client, Client::Remote { readonly: true });
     let Some(session) = sessions.get(&sid) else {
         let _ = socket
             .send(Message::Text(
@@ -1170,16 +1232,13 @@ async fn session_ws(mut socket: WebSocket, sessions: Arc<SessionMap>, sid: Strin
             maybe_msg = socket.recv() => {
                 match maybe_msg {
                     Some(Ok(Message::Text(text))) => {
-                        if readonly {continue;}
-                        // Control messages: {"type":"resize","cols":N,"rows":N}
-                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                            if v["type"] == "resize" {
-                                let cols = v["cols"].as_u64().unwrap_or(80) as u16;
-                                let rows = v["rows"].as_u64().unwrap_or(24) as u16;
-                                let _ = session.master.lock().unwrap().resize(PtySize {
-                                    rows, cols, pixel_width: 0, pixel_height: 0,
-                                });
-                            }
+                        // A shared PTY has one grid. Phones mirror it, even when
+                        // they have permission to type.
+                        if !matches!(client, Client::Desktop) { continue; }
+                        let Some((cols, rows)) = resize_request(&text) else { continue; };
+                        if !session.resize_grid(cols, rows)
+                            && socket.send(Message::Text(r#"{"type":"resizeFailed"}"#.into())).await.is_err() {
+                            break;
                         }
                     }
                     Some(Ok(Message::Binary(bytes))) => {
@@ -1233,7 +1292,7 @@ async fn ws_handler(
     if addr.ip().is_loopback()
         && q.get("desktop").map(String::as_str) == Some(sharing::desktop_key())
     {
-        return ws.on_upgrade(move |socket| session_ws(socket, sessions, sid, false));
+        return ws.on_upgrade(move |socket| session_ws(socket, sessions, sid, Client::Desktop));
     }
     let Some((readonly, mut lifetime)) =
         sharing::authorize(q.get("k").map_or("", String::as_str), &sid)
@@ -1244,7 +1303,7 @@ async fn ws_handler(
         tokio::select! {
             biased;
             _=lifetime.changed()=>{},
-            _=session_ws(socket,sessions,sid,readonly)=>{},
+            _=session_ws(socket,sessions,sid,Client::Remote { readonly })=>{},
         }
     })
 }
@@ -1415,6 +1474,7 @@ fn start_terminal_blocking(
     cwd: Option<String>,
     workspace_id: u64,
 ) -> Result<serde_json::Value, String> {
+    let windows_build = platform::conpty_build();
     let session_id = session_id.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     let display_name = name.unwrap_or_else(|| "bash".into());
     // Reattach path: the session already exists (workspace switch
@@ -1440,7 +1500,7 @@ fn start_terminal_blocking(
         }
         let ws_port = wait_ws_port();
         return Ok(
-            json!({ "session": session_id, "wsPort": ws_port, "desktopKey":sharing::desktop_key(), "name": display_name, "shell": shell_stem }),
+            json!({ "session": session_id, "wsPort": ws_port, "desktopKey":sharing::desktop_key(), "name": display_name, "shell": shell_stem, "windowsBuild": windows_build }),
         );
     }
     spawn_pty(
@@ -1456,7 +1516,7 @@ fn start_terminal_blocking(
     )?;
     let ws_port = wait_ws_port();
     Ok(
-        json!({ "session": session_id, "wsPort": ws_port, "desktopKey":sharing::desktop_key(), "name": display_name, "shell": shell_stem }),
+        json!({ "session": session_id, "wsPort": ws_port, "desktopKey":sharing::desktop_key(), "name": display_name, "shell": shell_stem, "windowsBuild": windows_build }),
     )
 }
 
@@ -2402,6 +2462,18 @@ mod pty_state_tests {
         assert!(flags.at_prompt());
     }
 
+    #[test]
+    fn reject_invalid_grid_sizes() {
+        for msg in [
+            r#"{"type":"resize","cols":0,"rows":12}"#,
+            r#"{"type":"resize","cols":80,"rows":65537}"#,
+            r#"{"type":"resize","cols":120}"#,
+            r#"{"type":"resize","cols":32768,"rows":20}"#,
+        ] {
+            assert_eq!(resize_request(msg), None);
+        }
+    }
+
     /// 真实 PTY:子进程在前台时 shell 不在前台,子进程退出后恢复。
     /// 覆盖 tcgetpgrp 判定本身(Linux / macOS)。
     #[cfg(unix)]
@@ -2544,6 +2616,21 @@ mod ws_state_frame_tests {
             assert_eq!(first["fgShell"], true);
             assert_eq!(first["atPrompt"], true, "{first}");
 
+            assert_eq!(first["cols"], 120);
+            assert_eq!(first["rows"], 40);
+            ws.send(Message::Text(
+                r#"{"type":"resize","cols":69,"rows":21}"#.into(),
+            ))
+            .await
+            .unwrap();
+            wait_state(&mut ws, "尺寸同步", |v| {
+                v["cols"] == 69 && v["rows"] == 21
+            })
+            .await;
+            let term = sessions.get("ws-state").unwrap();
+            let size = term.master.lock().unwrap().get_size().unwrap();
+            assert_eq!((size.cols, size.rows), (69, 21));
+
             // 手机只能订阅授权终端。只读连接不能写入，撤销时桌面仍在线。
             let key = crate::sharing::test_grant("ws-state", true);
             let shared = format!("ws://127.0.0.1:{port}/ws?session=ws-state&k={key}");
@@ -2574,7 +2661,14 @@ mod ws_state_frame_tests {
             ))
             .await
             .unwrap();
-            wait_state(&mut phone, "允许操作", |_| true).await;
+            let state = wait_state(&mut phone, "允许操作", |_| true).await;
+            assert_eq!(state["cols"], 69);
+            phone
+                .send(Message::Text(
+                    r#"{"type":"resize","cols":28,"rows":11}"#.into(),
+                ))
+                .await
+                .unwrap();
             send_line(&mut phone, "echo shared-input").await;
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 loop {
@@ -2588,6 +2682,16 @@ mod ws_state_frame_tests {
             })
             .await
             .expect("允许操作时应收到输入");
+            assert_eq!(term.master.lock().unwrap().get_size().unwrap().cols, 69);
+            ws.send(Message::Text(
+                r#"{"type":"resize","cols":110,"rows":25}"#.into(),
+            ))
+            .await
+            .unwrap();
+            wait_state(&mut phone, "手机跟随桌面尺寸", |v| {
+                v["cols"] == 110 && v["rows"] == 25
+            })
+            .await;
             crate::sharing::remote_stop().unwrap();
 
             // 2) 启动子程序(不切备用屏幕)→ 不在提示符;3) 退出后恢复

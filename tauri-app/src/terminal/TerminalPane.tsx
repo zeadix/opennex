@@ -6,6 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
 import { FiCopy, FiClipboard } from "react-icons/fi";
+import { ReadlineRedraw } from "./readline";
 import SearchBar from "./SearchBar";
 import { loadShortcuts, matchesBinding } from "../shortcuts/shortcuts";
 import {
@@ -46,6 +47,7 @@ import {
   dropScrollbarAllowance,
   guardCanvasBacking,
   installRenderer,
+  fitTerminal,
   tuneCellWidth,
   type EdgeTheme,
 } from "./render";
@@ -122,6 +124,7 @@ interface StartResult {
   session: string;
   wsPort: number;
   desktopKey?: string;
+  windowsBuild?: number;
   /** 实际启动的程序名(可执行文件名):终端标签按它校正。 */
   shell?: string;
 }
@@ -174,7 +177,7 @@ interface TerminalPaneProps {
   /** 开=补全面板跟随输入光标；关=固定位置（顶部拖拽条可拖、位置记忆）。 */
   followCursor?: boolean;
   copyOnSelect?: boolean;
-  onFontSize?: (size: number) => void;
+  onFontStep?: (delta: number) => void;
   name?: string;
   /** 标签自动命名:后端报告稳定前台程序名时回调(空名不回调)。 */
   /** 稳定前台程序名(标签自动命名);空串 = 程序退出、shell 回到前台。 */
@@ -200,7 +203,7 @@ function WorkspaceTerminalPane({
   suggestSource,
   followCursor,
   copyOnSelect,
-  onFontSize,
+  onFontStep,
   name,
   onAutoName,
   onShellStarted,
@@ -217,10 +220,8 @@ function WorkspaceTerminalPane({
   // 搜索命中计数(来自 SearchAddon 事件),转发给搜索条显示 2/3 或「无结果」。
   const [searchRes, setSearchRes] = useState<{ index: number; count: number } | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
-  /** 字号/字体变化后的重适配入口（big effect 内赋值）。 */
-  /** 重绘补偿入口 ref:终端 effect 内赋值实现,fitAndSync 等跨作用
-   *  域路径经此调用(拖拽/布局 settled 后强制 TUI 全量重绘)。 */
-  const pokeResizeRef = useRef<() => void>(() => {});
+  const fontChange = useRef(onFontStep);
+  fontChange.current = onFontStep;
   const fitRef = useRef<{ fitAndSync: () => void } | null>(null);
   // Custom right-click menu (copy/paste) — the webview's own context
   // menu is suppressed app-wide, this is the only menu terminals show.
@@ -298,12 +299,7 @@ function WorkspaceTerminalPane({
     t.options.fontSize = fontSize;
     t.options.fontFamily =
       getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace";
-    // 字号/字体变化后必须重新 fit（重算列数）并同步 PTY winsize，
-    // 否则换行停留 在旧列数 —— 小字号时内容右侧留白一大块。
-    // xterm 异步重测字形 → 立即一次 + 80ms 后补一次。
     fitRef.current?.fitAndSync();
-    const tid = window.setTimeout(() => fitRef.current?.fitAndSync(), 80);
-    return () => window.clearTimeout(tid);
   }, [themeId, fontSize]);
 
   // Theme editor live preview + font changes: tokens changed under the
@@ -365,31 +361,39 @@ function WorkspaceTerminalPane({
     });
     termRef.current = term;
     const fit = new FitAddon();
-    term.loadAddon(fit)
+    term.loadAddon(fit);
     // unicode 11 宽度表:与 opencode 等现代 TUI 的宽度算法对齐,
     // 避免 emoji/宽字符列错位随内容累积(背景色块乱跑)
     const unicode11 = new Unicode11Addon();
     term.loadAddon(unicode11);
-    term.unicode.activeVersion = "11";;
+    term.unicode.activeVersion = "11";
     const search = new SearchAddon();
     searchRef.current = search;
     term.loadAddon(search);
-    term.open(hostRef.current!);
-    // 只在普通命令行外留白。备用屏幕占满面板，ResizeObserver 同步 PTY 行列数。
+    // 普通/备用屏幕共用同一网格。退出 TUI 时提示符常和切屏序列在同一帧，
+    // 此时改变留白或行高会让 Shell 用旧宽度输出、再按新宽度重画同一行。
     const host = hostRef.current!;
-    const bufferChange = term.buffer.onBufferChange(buffer => {
-      const full = buffer.type === "alternate";
-      host.classList.toggle("full-grid", full);
-      term.options.lineHeight = full ? 1 : 1.2;
-    });
+    term.open(host);
     // 调试/测试入口:画布渲染器下 DOM 里不再有逐行节点,回归用例从这里读
     // 行列数、格尺寸和缓冲区文本(见 test/mouse-accuracy.mjs 等)。
     (hostRef.current as any)._opennexTerm = term;
     preloadTermFallback();
     let ws: WebSocket | null = null;
     let disposed = false;
-    let rows = term.rows;
-    let cols = term.cols;
+    // 以 xterm 实际行列数为准。所有尺寸变更（包括字体、DPR 和布局）
+    // 都走同一个出口；连接前的变化由 onopen 一次性补齐。
+    let redraw: ReadlineRedraw | undefined;
+    let atShell = false;
+    let sentCols = 0, sentRows = 0;
+    const syncGrid = () => {
+      if (disposed || ws?.readyState !== WebSocket.OPEN) return;
+      const { cols, rows } = term;
+      if (cols === sentCols && rows === sentRows) return;
+      ws.send(JSON.stringify({ type: "resize", cols, rows }));
+      sentCols = cols;
+      sentRows = rows;
+    };
+    const gridChange = term.onResize(syncGrid);
     // 画布渲染器:逐格拷贝字形(网格锁定,中文/符号不再拉动后面的字符),
     // 盒线与块元素由程序绘制,不依赖系统字体;初始化失败则留在 DOM 渲染器。
     // (不用 WebGL:WebKitGTK 在部分 Linux 显卡栈上整屏渲染成黑色。)
@@ -398,28 +402,31 @@ function WorkspaceTerminalPane({
     dropScrollbarAllowance(term);
     const edgeFill = createEdgeFill(term, hostRef.current!, () => edgeTheme);
     // 字号/字体/DPR 变化后先把格宽就近取整,再按容器重算列数。
+    const visible = () => host.clientWidth >= 60 && host.clientHeight >= 40;
     const refit = () => {
+      if (disposed || !visible()) return;
       tuneCellWidth(term, renderer.canvas);
-      fit.fit();
+      fitTerminal(term, host, fit, renderer.canvas, () => { if (atShell) redraw?.beforeResize(); });
       edgeFill.paint();
     };
-    try {
-      refit();
-    } catch {
-      /* container not laid out yet */
-    }
+    let pendingFit: number | undefined;
+    const scheduleFit = () => {
+      if (disposed || pendingFit !== undefined) return;
+      pendingFit = requestAnimationFrame(() => {
+        pendingFit = undefined;
+        refit();
+      });
+    };
+    fitRef.current = { fitAndSync: scheduleFit };
+    refit();
     // Web 字体是异步到位的(含按 unicode-range 懒加载的子集)。画布渲染器
     // 把字形栅格化进图集:字体到位前画进去的是回退字体的字形,不会自己
     // 更新——每次字体加载完成都作废整本图集,并按新的字体度量重新适配。
     const onFontsLoaded = () => {
       if (disposed) return;
       renderer.fontsLoaded();
-      try {
-        (term as any)?._core?._charSizeService?.measure?.();
-        refit();
-      } catch {
-        /* not laid out yet */
-      }
+      if (visible()) (term as any)._core?._charSizeService?.measure?.();
+      scheduleFit();
     };
     const fontsApi = (document as any).fonts;
     fontsApi?.ready?.then?.(onFontsLoaded);
@@ -431,11 +438,7 @@ function WorkspaceTerminalPane({
       if (disposed) return;
       dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
       dprQuery.addEventListener("change", onDprChange);
-      try {
-        refit();
-      } catch {
-        /* not laid out yet */
-      }
+      scheduleFit();
     };
     dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
     dprQuery.addEventListener("change", onDprChange);
@@ -445,7 +448,6 @@ function WorkspaceTerminalPane({
       if (!disposed) setSearchRes({ index: r.resultIndex, count: r.resultCount });
     });
 
-    // 字号/字体变化（font effect 与 Ctrl+滚轮）后的重适配入口：
     // 多次刷新、删除交错时仅接受最新请求，避免已删记录重新进入建议。
     let historyRequest = 0;
     const refreshHistory = async () => {
@@ -461,26 +463,8 @@ function WorkspaceTerminalPane({
     let focusCleanup: (() => void) | null = null;
     // 悬浮滚动滑块的淡出定时器（IIFE 内登记，清理在这里）。
     let thumbTimerCleanup: number | undefined;
-    // fit 重算列数 → 把新 cols/rows 同步给 PTY（经 registry socket）。
-    fitRef.current = {
-      fitAndSync: () => {
-        try {
-          refit();
-          const sock = sockets.get(sessionId);
-          if (sock && sock.readyState === WebSocket.OPEN && (term.cols !== cols || term.rows !== rows)) {
-            cols = term.cols;
-            rows = term.rows;
-            sock.send(JSON.stringify({ type: "resize", cols, rows }));
-          }
-          pokeResizeRef.current();
-        } catch {
-          /* not laid out yet */
-        }
-      },
-    };
-    // WS 未就绪期间发出的 resize 会静默丢失:onopen 后强制同步一次,
-    // 保证 PTY 与 xterm 网格一致(重挂载/重连后不再残留旧尺寸)。
-    let resizePending = false;
+    let roTimer: number | undefined;
+    let ro: ResizeObserver | undefined;
 
     (async () => {
       refreshHistory()
@@ -490,20 +474,26 @@ function WorkspaceTerminalPane({
         .then((c) => { if (!disposed) pathCmdsRef.current = c; })
         .catch(() => {})
         .finally(() => { pathCmdsLoadingRef.current = false; });
-      // Wait for a REAL layout before spawning the shell: a PTY born at
-      // 1–2 columns makes the prompt wrap into garbage that the
-      // scrollback then replays forever (the "flooded characters" bug).
-      for (let i = 0; i < 100; i++) {
-        if (disposed) return;
-        const el = hostRef.current;
-        if (el && el.clientWidth > 60 && el.clientHeight > 40) break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
+      // 首帧可能还在套用主题、加载等宽字体和恢复分屏布局。先取得稳定尺寸，
+      // 让 Shell 第一个提示符就按最终网格排版。隐藏页不拿零尺寸做 fit。
+      const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+      for (let i = 0; !disposed && !visible() && i < 100; i++) await pause(50);
       if (disposed) return;
-      try {
-        refit();
-      } catch {
-        /* still not laid out */
+      if (visible()) {
+        const primary = document.fonts?.load(`${term.options.fontSize}px ${term.options.fontFamily}`, "W");
+        if (primary) await Promise.race([primary.catch(() => []), pause(350)]);
+        if (disposed) return;
+        let last = "";
+        for (let i = 0; i < 6; i++) {
+          await pause(20);
+          if (disposed) return;
+          if (!visible()) break;
+          (term as any)._core?._charSizeService?.measure?.();
+          refit();
+          const size = `${term.cols}x${term.rows}`;
+          if (last === size) break;
+          last = size;
+        }
       }
       let start: StartResult;
       try {
@@ -527,17 +517,28 @@ function WorkspaceTerminalPane({
       // Do not kill its session: another mount may already have reattached it.
       // Explicit tab/workspace deletion owns close_session.
       if (disposed) return;
+      if (start.shell === "bash") redraw = new ReadlineRedraw(term);
+      if (start.windowsBuild) {
+        term.options.windowsPty = { backend: "conpty", buildNumber: start.windowsBuild };
+      }
       if (start.shell) onShellStartedRef.current?.(sessionId, start.shell);
       ws = new WebSocket(`ws://127.0.0.1:${start.wsPort}/ws?session=${encodeURIComponent(start.session)}&desktop=${encodeURIComponent(start.desktopKey ?? "")}`);
       ws.binaryType = "arraybuffer";
       registerSocket(sessionId, ws);
+      ws.onopen = () => {
+        refit();
+        syncGrid();
+      };
       ws.onerror = () => {};
       ws.onmessage = (ev) => {
+        if (disposed) return;
         if (typeof ev.data === "string") {
           // 文本帧 = 控制消息(二进制帧才是终端输出)
           try {
             const msg = JSON.parse(ev.data);
             if (msg && msg.type === "ptyState") applyPtyState(msg);
+            // A failed native resize must be retried by the next geometry audit.
+            if (msg?.type === "resizeFailed") sentCols = sentRows = 0;
             if (msg?.type === "historyRecorded" && !disposed) {
               void refreshHistory().catch(() => {});
               window.dispatchEvent(new CustomEvent("opennex-history-recorded", {detail: sessionId}));
@@ -554,6 +555,7 @@ function WorkspaceTerminalPane({
         // stays open and onclose no longer signals this).
         const idx = findSentinel(bytes);
         if (idx >= 0) {
+          redraw?.flush();
           if (idx > 0) term.write(bytes.subarray(0, idx));
           if (!disposed) {
             // 哨兵可携带真实退出状态(";exit N"/";closed")——显示出来
@@ -564,7 +566,8 @@ function WorkspaceTerminalPane({
           }
           return;
         }
-        term.write(bytes);
+        if (redraw) redraw.write(bytes);
+        else term.write(bytes);
       };
       // Auto-match: track the input line locally; the typed text (after
       // the prompt) is matched against history (whole-text prefix,
@@ -615,6 +618,7 @@ function WorkspaceTerminalPane({
           lastFgName = next.fgName;
           onAutoNameRef.current?.(sessionId, next.fgName);
         }
+        atShell = pty.atPrompt;
         if (pty.atPrompt !== wasAtPrompt) {
           wasAtPrompt = pty.atPrompt;
           buf = "";
@@ -915,7 +919,7 @@ function WorkspaceTerminalPane({
       window.addEventListener("opennex-terminal-interrupt", onInterruptEvt);
       window.addEventListener("opennex-terminal-copy", onCopyEvt);
       window.addEventListener("opennex-terminal-paste", onPasteEvt);
-      (window as any).__opennexTermActionCleanup = () => {
+      (host as any)._termActionCleanup = () => {
         window.removeEventListener("opennex-terminal-interrupt", onInterruptEvt);
         window.removeEventListener("opennex-terminal-copy", onCopyEvt);
         window.removeEventListener("opennex-terminal-paste", onPasteEvt);
@@ -1052,56 +1056,14 @@ function WorkspaceTerminalPane({
         window.removeEventListener("opennex-close-suggest", onCloseSuggest);
         window.removeEventListener("opennex-history-changed", onHistoryChange);
       };
-      (hostRef.current as any)._pokeCleanup = () => {
-        if (pokeTimer !== null) window.clearTimeout(pokeTimer);
-      };
-      // 拖拽/布局收尾后的「重绘补偿」:中间尺寸的 resize 会让 TUI 按
-      // 中间宽度重绘,留下主题背景色从缝隙里露出的破损帧;settled 后
-      // 补发一次同尺寸 resize(SIGWINCH 同尺寸也会投递),强制 TUI
-      // 全量重绘,把破损帧整体覆盖掉。150ms:配合 80ms 的 RO debounce,
-      // 从最后一次布局变化到 TUI 全量重绘 ≤ ~250ms(此前 200+300ms,
-      // 用户在每次调整宽度后有半秒以上看到主题底色条带)。
-      let pokeTimer: number | null = null;
-      pokeResizeRef.current = () => {
-        if (pokeTimer !== null) window.clearTimeout(pokeTimer);
-        pokeTimer = window.setTimeout(() => {
-          pokeTimer = null;
-          sendResize(true);
-        }, 150);
-      };
-      function sendResize(force = false) {
-        if (!ws) return;
-        if (ws.readyState !== WebSocket.OPEN) {
-          // WS 未就绪:标记挂起,onopen 后强制补发(此前直接丢弃,
-          // 重挂载/重连场景下 PTY 残留旧尺寸 → TUI 按旧尺寸绘制,
-          // 终端底色从右侧/下方露出)。
-          if (force || term.cols !== cols || term.rows !== rows) resizePending = true;
-          return;
-        }
-        if (force || term.cols !== cols || term.rows !== rows) {
-          resizePending = false;
-          cols = term.cols;
-          rows = term.rows;
-          // MUST be a TEXT frame: the backend routes Text frames to the
-          // control channel and Binary frames to the PTY input. Encoding
-          // this JSON as binary wrote the literal `{"type":"resize"...}`
-          // into the shell — polluting the input line (terminals showed
-          // the JSON and Enter stopped working).
-          ws.send(JSON.stringify({ type: "resize", cols, rows }));
-        }
-      };
       // A dead socket must never look like a live terminal: show the
       // session end so keystrokes are visibly going nowhere.
       ws.onclose = () => {
         if (!disposed) {
+          redraw?.flush();
           term.write(`\r\n\x1b[90m[${Tref.current.sessionEnded}]\x1b[0m\r\n`);
         }
       };
-      // Debounced resize: the dock settles over several frames — resizing
-      // the PTY at every intermediate width makes readline repaint the
-      // prompt each time. 80ms:拖拽中每次停顿都会同步一次 PTY(与原生
-      // 终端一致,TUI 实时跟随),最后一次变化后 ~230ms 内全量收敛。
-      let roTimer: number | null = null;
       // 焦点跟随可见性:终端从隐藏变为可见(启动恢复、新建终端、标签被选中、
       // 切换工作空间)时把键盘焦点交给它。flexlayout 用 display:none 隐藏非
       // 活动标签,被隐藏的终端若持有焦点,焦点会落回 body——此前启动后、
@@ -1120,59 +1082,28 @@ function WorkspaceTerminalPane({
         if (!firstShow && isEditableOutsideTerminal(document.activeElement)) return;
         term.focus();
       };
-      const ro = new ResizeObserver(() => {
-        syncVisibilityFocus();
-        if (roTimer !== null) window.clearTimeout(roTimer);
-        roTimer = window.setTimeout(() => {
-          roTimer = null;
-          const el = hostRef.current;
-          if (!el || el.clientWidth < 60 || el.clientHeight < 40) return;
-          try {
-            // fit 跟随容器,xterm 网格立即更新;PTY resize 立即发送(网格
-            // 与 PTY 的不一致窗口压到最小),settled 后 poke 再补偿一次
-            // 全量重绘覆盖破损帧。
-            refit();
-            sendResize();
-            pokeResizeRef.current();
-          } catch {
-            /* zero-size during layout */
-          }
-        }, 80);
-      });
-      ro.observe(hostRef.current!);
-      ws.onopen = () => sendResize(true);
-      // Web 字体异步加载会改变格度量(WebKitGTK 实测行高 15→17px 变化):
-      // xterm 只在真正 resize 时重测字符尺寸,启动后若用户不调整大小,
-      // 网格与 PTY 一直按字体加载前的度量运行 → 底部行溢出裁剪、CJK/
-      // 表格观感错位。字体就绪后立即重测 + 重适配 + 强制同步 PTY。
-      try {
-        // (字形图集作废与重测已由上面的 onFontsLoaded 处理;这里只负责把
-        // 按新度量重算出的行列数同步给 PTY。)
-        (document as any).fonts?.ready?.then(() => {
-          if (disposed) return;
-          fitRef.current?.fitAndSync();
-          sendResize(true);
-        });
-      } catch { /* fonts API 不可用 */ }
-      // 几何自愈审计:每 2s 校对一次 xterm 网格与容器(可见时)。任何错过
-      // RO 的路径(字体度量漂移、布局竞态、拖拽中丢事件)在此收敛,主题
-      // 底色条带最多存活 2s 而不是永久残留。
-      auditTimer = window.setInterval(() => {
-        if (disposed || document.hidden) return;
-        const el = hostRef.current;
-        if (!el || el.clientWidth < 60 || el.clientHeight < 40) return;
-        try {
-          tuneCellWidth(term, renderer.canvas);
-          const prop = fit.proposeDimensions();
-          if (prop && (prop.cols !== term.cols || prop.rows !== term.rows)) {
-            refit();
-            sendResize(true);
-          } else if (resizePending) {
-            sendResize(true);
-          }
-        } catch {
-          /* ignore */
+      let wasVisible = false;
+      ro = new ResizeObserver(() => {
+        if (disposed) return;
+        window.clearTimeout(roTimer);
+        const shown = visible();
+        if (shown && !wasVisible) {
+          // 隐藏标签加载字体时没有可测尺寸，重新可见后再量一次。
+          (term as any)._core?._charSizeService?.measure?.();
+          scheduleFit();
+          syncVisibilityFocus();
+        } else if (shown) {
+          // 拖动分隔条时保持旧网格，停顿后让显示与 PTY 一起切换。
+          roTimer = window.setTimeout(scheduleFit, 80);
         }
+        wasVisible = shown;
+      });
+      ro.observe(host);
+      // 兜底校对丢失的布局通知，不再给尺寸未变的 PTY 重复发送 resize。
+      auditTimer = window.setInterval(() => {
+        if (disposed || document.hidden || !visible()) return;
+        refit();
+        syncGrid();
       }, 2000);
       // 兜底:状态帧是连接后的第一帧,正常毫秒级到达。万一它没来(协议被
       // 将来的改动弄坏等),宁可退回「按提示符处理」的旧行为,也不能让
@@ -1181,12 +1112,10 @@ function WorkspaceTerminalPane({
         if (!disposed && !pty.known) applyPtyState({ alt: false, fgShell: true });
       }, 2000);
       // Ctrl+wheel = font size (matches the egui build's behavior).
-      const host = hostRef.current!;
       const onWheel = (e: WheelEvent) => {
-        if (!e.ctrlKey || !onFontSize) return;
+        if (!e.ctrlKey || !fontChange.current) return;
         e.preventDefault();
-        const next = Math.min(28, Math.max(8, fontSize + (e.deltaY < 0 ? 1 : -1)));
-        if (next !== fontSize) onFontSize(next);
+        if (e.deltaY !== 0) fontChange.current(e.deltaY < 0 ? 1 : -1);
       };
       host.addEventListener("wheel", onWheel, { passive: false });
       (host as any)._wheelCleanup = () => host.removeEventListener("wheel", onWheel);
@@ -1288,27 +1217,26 @@ function WorkspaceTerminalPane({
       };
       host.addEventListener("keydown", onKey);
       (host as any)._keyCleanup2 = () => host.removeEventListener("keydown", onKey);
-      (hostRef.current as any)._cleanup = () => ro.disconnect();
     })();
 
     return () => {
       disposed = true;
-      (hostRef.current as any)?._cursorCleanup?.();
-      const cleanup = (hostRef.current as any)?._cleanup;
-      if (cleanup) cleanup();
-      (hostRef.current as any)?._wheelCleanup?.();
-      (hostRef.current as any)?._keyCleanup2?.();
-      (hostRef.current as any)?._pokeCleanup?.();
-      (hostRef.current as any)?._compCleanup?.();
-      (hostRef.current as any)?._mousedownFwdCleanup?.();
-      (hostRef.current as any)?._ctxCleanup?.();
-      (hostRef.current as any)?._mouseupCleanup?.();
-      (hostRef.current as any)?._lineSetCleanup?.();
-      (hostRef.current as any)?._closeSuggestCleanup?.();
-      (hostRef.current as any)?._searchEvtCleanup?.();
-      (hostRef.current as any)?._focusEvtCleanup?.();
-      (hostRef.current as any)?._termActionCleanup?.();
-      (window as any).__opennexTermActionCleanup?.();
+      ro?.disconnect();
+      window.clearTimeout(roTimer);
+      if (pendingFit !== undefined) cancelAnimationFrame(pendingFit);
+      fitRef.current = null;
+      (host as any)._cursorCleanup?.();
+      (host as any)._wheelCleanup?.();
+      (host as any)._keyCleanup2?.();
+      (host as any)._compCleanup?.();
+      (host as any)._mousedownFwdCleanup?.();
+      (host as any)._ctxCleanup?.();
+      (host as any)._mouseupCleanup?.();
+      (host as any)._lineSetCleanup?.();
+      (host as any)._closeSuggestCleanup?.();
+      (host as any)._searchEvtCleanup?.();
+      (host as any)._focusEvtCleanup?.();
+      (host as any)._termActionCleanup?.();
       window.clearInterval(auditTimer);
       window.clearTimeout(thumbTimerCleanup);
       focusCleanup?.();
@@ -1319,10 +1247,11 @@ function WorkspaceTerminalPane({
       unregisterSocket(sessionId);
       ws?.close();
       search.dispose();
-      bufferChange.dispose();
+      redraw?.flush();
+      gridChange.dispose();
       term.dispose();
       termRef.current = null;
-      delete (hostRef.current as any)?._opennexTerm;
+      delete (host as any)._opennexTerm;
     };
   }, [sessionId, workspaceId, command, shell]);
 
@@ -1330,8 +1259,7 @@ function WorkspaceTerminalPane({
     <div
       ref={hostRef}
       data-term-slot={sessionId}
-      // 无内边距:网格从容器左上角铺开,贴边(原生终端的做法)。底色用终端
-      // 主题色,首帧(xterm 还没挂上)与不足一格的余量都不会露出界面底色。
+      // 网格和留白共用终端主题底色。
       className="term-host absolute inset-0 overflow-hidden"
       style={{ background: "var(--term-background, var(--bg))" }}
       onMouseDown={() => {

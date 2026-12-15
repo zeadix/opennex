@@ -147,6 +147,7 @@ try {
             window.socket = this;
             setTimeout(() => {
               this.onopen?.();
+              this.onmessage?.({data: JSON.stringify({type:"ptyState", cols:100, rows:32})});
               this.onmessage?.({
                 data: new TextEncoder().encode(
                   "dev@workstation:~/opennex$ git status\r\nOn branch dev\r\nYour branch is up to date.\r\n\r\nnothing to commit, working tree clean\r\n\r\ndev@workstation:~/opennex$ ",
@@ -169,6 +170,15 @@ try {
       await mobile.locator("#status[data-live=true]").waitFor();
       await mobile.locator("select").selectOption("1");
       await mobile.locator("#status[data-live=true]").waitFor();
+      const width = () => mobile.locator("#term .xterm-screen").evaluate(el => el.clientWidth);
+      const wide = await width();
+      assert.ok(wide > 390);
+      await mobile.setViewportSize({width:330, height:480});
+      await mobile.waitForTimeout(150);
+      assert.equal(await width(), wide, "软键盘不能改变共享网格");
+      await mobile.evaluate(() => window.socket.onmessage({data:JSON.stringify({type:"ptyState",cols:50,rows:22})}));
+      assert.ok(Math.abs(await width() - wide/2) <= 1, "远端按桌面列数换行");
+      await mobile.setViewportSize({width:390, height:795});
       await mobile.waitForTimeout(300);
       await mobile.screenshot({ path: "/tmp/nex-mobile-" + engine.name() + ".png" });
       await mobile.getByText("Tab", { exact: true }).click();

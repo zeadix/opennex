@@ -1,3 +1,4 @@
+import type { FitAddon } from "@xterm/addon-fit";
 import type { IBufferCell, Terminal } from "@xterm/xterm";
 import { CanvasAddon } from "@xterm/addon-canvas";
 
@@ -267,4 +268,33 @@ export function createEdgeFill(term: Terminal, host: HTMLElement, getTheme: () =
       bottom.remove();
     },
   };
+}
+
+/**
+ * Canvas 的 CSS 格宽是「整张画布取整后的宽 / 旧列数」。分数 DPR 下直接
+ * 用它反推新列数，临界宽度会在相邻两列间振荡。用设备像素格尺寸做一次
+ * 换算，避免结果依赖旧网格。DOM 渲染器仍交给原生 FitAddon。
+ */
+export function fitTerminal(
+  term: Terminal,
+  host: HTMLElement,
+  fit: FitAddon,
+  canvas: boolean,
+  beforeWidthChange: () => void,
+) {
+  const service = (term as any)._core?._renderService;
+  const cell = service?.dimensions?.device?.cell;
+  if (!canvas || !cell?.width || !cell?.height) {
+    if (fit.proposeDimensions()?.cols !== term.cols) beforeWidthChange();
+    fit.fit();
+    return;
+  }
+  const dpr = window.devicePixelRatio || 1;
+  const cols = Math.max(2, Math.floor(host.clientWidth * dpr / cell.width));
+  const rows = Math.max(1, Math.floor(host.clientHeight * dpr / cell.height));
+  if (cols !== term.cols || rows !== term.rows) {
+    if (cols !== term.cols) beforeWidthChange();
+    service.clear();
+    term.resize(cols, rows);
+  }
 }

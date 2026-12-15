@@ -20,7 +20,8 @@ header strong{font-size:16px;letter-spacing:-.4px}
 button,select,input{font:inherit;border:1px solid var(--border);background:var(--paper);color:var(--text);padding:8px 11px;border-radius:8px;min-width:0;min-height:38px}
 button:disabled{opacity:.5}
 select,input{flex:1}
-#term{flex:1;min-height:0;padding:6px;overflow:hidden}
+#term{flex:1;min-height:0;padding:6px;overflow:auto}
+#term .xterm{width:max-content}
 footer{flex-direction:column;align-items:stretch;background:var(--bg);border-top:1px solid var(--border);padding:9px 10px calc(10px + env(safe-area-inset-bottom))}
 #keys{overflow-x:auto}
 #keys button{flex:none;font:14px monospace;min-width:42px}
@@ -71,7 +72,26 @@ input{font:16px monospace}
    term.options.disableStdin=!up||readonly;
    for(const el of footer.querySelectorAll("button,input"))el.disabled=!up;
  }
- function resize(){fit.fit();}
+ // Same PTY, same grid. A narrow phone scrolls instead of rewrapping
+ // cursor-addressed output at a different column from the desktop.
+ let mirrored=false,followFrame=0;
+ function follow(){
+   if(!mirrored||followFrame)return;
+   followFrame=requestAnimationFrame(()=>{
+     followFrame=0;
+     const view=$("term"),screen=view.querySelector(".xterm-screen");
+     const buf=term.buffer.active;
+     if(!screen||buf.viewportY!==buf.baseY)return;
+     const w=screen.offsetWidth/term.cols,h=screen.offsetHeight/term.rows;
+     const left=Math.min(buf.cursorX,term.cols-1)*w,top=buf.cursorY*h;
+     if(left<view.scrollLeft)view.scrollLeft=left;
+     else if(left+w+12>view.scrollLeft+view.clientWidth)view.scrollLeft=left+w+12-view.clientWidth;
+     if(top<view.scrollTop)view.scrollTop=top;
+     else if(top+h+12>view.scrollTop+view.clientHeight)view.scrollTop=top+h+12-view.clientHeight;
+   });
+ }
+ term.onCursorMove(follow);
+ function resize(){if(mirrored)follow();else fit.fit();}
  new ResizeObserver(resize).observe($("term"));
  if(window.visualViewport){
    const adapt=()=>document.body.style.height=visualViewport.height+"px";
@@ -84,10 +104,21 @@ input{font:16px monospace}
  term.onData(send);
  function attach(id){
    if(socket){socket.onmessage=socket.onclose=socket.onopen=null;socket.close();}
-   state(joining);cur=id;term.reset();
+   state(joining);cur=id;mirrored=false;term.reset();
+   $("term").scrollTo(0,0);
    const url=(location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?session="+encodeURIComponent(id)+"&k="+key;
    socket=new WebSocket(url);socket.binaryType="arraybuffer";
-   socket.onmessage=e=>{if(typeof e.data!=="string")term.write(new Uint8Array(e.data));};
+   socket.onmessage=e=>{
+     if(typeof e.data!=="string"){term.write(new Uint8Array(e.data));return;}
+     let state;
+     try{state=JSON.parse(e.data);}catch{return;}
+     if(state?.type!=="ptyState")return;
+     const {cols,rows}=state;
+     if(!Number.isInteger(cols)||!Number.isInteger(rows)||cols<2||rows<1)return;
+     mirrored=true;
+     if(term.cols!==cols||term.rows!==rows)term.resize(cols,rows);
+     follow();
+   };
    socket.onopen=()=>{state(live,true);resize();term.scrollToBottom();};
    socket.onclose=()=>state(offline);
  }

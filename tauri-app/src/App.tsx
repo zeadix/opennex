@@ -1130,7 +1130,7 @@ export default function App() {
       lang={lang}
       onLang={(l: Lang) => { setLang(l); }}
       fontSize={Math.round(effFonts.termFontSize * uiScale)}
-      onFontSize={(size) => updateSettings({ fontSize: size })}
+      onFontStep={(delta) => updateSettings({ fontSize: Math.max(8, Math.min(28, effFonts.termFontSize + delta)) })}
       onOpenPage={openPage}
       onAddTerminal={addTerminal}
       shells={shells}
