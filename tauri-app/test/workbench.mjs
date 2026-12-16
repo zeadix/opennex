@@ -110,6 +110,75 @@ try {
       assert.ok(panes[0].width > panes[1].width && panes[0].height > panes[1].height);
       assert.equal(panes[1].x, panes[2].x);
       assert.ok(panes[1].bottom < panes[2].top);
+      if (engine === webkit) {
+        await click(".theme-menu > button");
+        await choose("OpenNex Light");
+      }
+      const version = page.locator(".work-version");
+      const updateWindow = page.getByRole("heading", {name:"软件更新", exact:true});
+      await page.getByText("v0.1.73", {exact:true}).first().waitFor();
+      assert.equal(await version.locator(".version-alert").count(),0);
+      await page.evaluate(() => {
+        const api = window.__TAURI_INTERNALS__;
+        const invoke = api.invoke;
+        api.invoke = async (cmd, args) => {
+          if (cmd === "plugin:updater|check" && window.updateMode === "signed") {
+            return {rid:1, version:"0.1.74", body:"新增: 新功能\n\nAdd: New feature"};
+          }
+          if (cmd === "plugin:updater|download_and_install") {
+            args.onEvent.onmessage({event:"Started",data:{contentLength:100}});
+            args.onEvent.onmessage({event:"Progress",data:{chunkLength:42}});
+            return new Promise((_,reject)=>{window.failDownload=()=>reject("Download interrupted");});
+          }
+          const result = await invoke(cmd, args);
+          if (cmd !== "check_update") return result;
+          if (window.updateMode === "offline") throw Error("Offline");
+          const changes = ["新增: 从工具栏查看版本并检查更新", "修复: 拖动分屏时长提示符重复显示", "修复: 保留手动停止的前台程序启动指令"];
+          if (window.updateMode === "current") return {...result,currentChanges:changes};
+          return {...result, updateAvailable:true, latest:"0.1.74",changes};
+        };
+      });
+      await version.locator(".version-number").click();
+      await updateWindow.waitFor();
+      await page.keyboard.press("Escape");
+      await updateWindow.waitFor({state:"hidden"});
+      await version.locator(".version-alert").waitFor();
+      assert.equal(await version.locator(".version-number").innerText(),"v0.1.73");
+      assert.ok(await version.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+      await page.setViewportSize({width:1280,height:800});
+      await version.getByText("有更新",{exact:true}).click();
+      await updateWindow.waitFor();
+      await page.keyboard.press("Escape");
+      await updateWindow.waitFor({state:"hidden"});
+      await page.setViewportSize({width:800,height:640});
+      await version.locator(".version-alert svg").click();
+      await updateWindow.waitFor();
+      await version.locator(".version-number").click();
+      assert.equal(await updateWindow.count(),1);
+      const dialog = page.locator(".update-page");
+      const refresh = async mode => {
+        await page.evaluate(value => {window.updateMode = value;},mode);
+        await dialog.locator("footer button").first().click();
+      };
+      await dialog.locator("footer a").waitFor();
+      await refresh("offline");
+      await dialog.getByRole("alert").waitFor();
+      assert.equal(await dialog.locator("footer a").count(),0);
+      await refresh("current");
+      await dialog.getByText("当前已是最新版本").waitFor();
+      assert.equal(await dialog.locator("li").count(),3);
+      await refresh("signed");
+      const install = dialog.locator("button.primary");
+      await install.waitFor();
+      assert.equal(await dialog.locator("li").count(),3);
+      if (process.env.SHOTS) await dialog.screenshot({path:"/tmp/opennex-update-"+engine.name()+".png"});
+      await install.click();
+      await dialog.locator('progress[value="42"]').waitFor();
+      await version.click();
+      assert.ok(await dialog.locator("footer button").first().isDisabled());
+      await page.evaluate(()=>window.failDownload());
+      await dialog.getByRole("alert").waitFor();
+      await dialog.locator("footer a").waitFor();
       assert.deepEqual(errors, []);
       console.log(engine.name(), "工作台交互通过");
     } finally {

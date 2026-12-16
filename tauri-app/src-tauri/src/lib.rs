@@ -892,6 +892,9 @@ fn spawn_fg_poller(sessions: Arc<SessionMap>) {
                                 let is_new =
                                     published.get(&sid).is_none_or(|(ppid, _)| *ppid != pid);
                                 if stable && is_new {
+                                    if session.capture.input.lock().unwrap().mark_running() {
+                                        session.capture.changed.send_replace(());
+                                    }
                                     let name =
                                         probe.name.clone().or_else(|| platform::process_name(pid));
                                     if let Some(name) = name {
@@ -901,6 +904,7 @@ fn spawn_fg_poller(sessions: Arc<SessionMap>) {
                                 }
                             }
                             _ => {
+                                session.capture.input.lock().unwrap().observe_foreground();
                                 tracks.insert(sid, Track { pid, since: now });
                             }
                         }
@@ -975,10 +979,16 @@ fn pump_reader(
             Ok(n) => {
                 activity::record_output(&activity, unix_ms());
                 let chunk = if let Some((id, capture, marker)) = &mut completion {
-                    marker.filter(&buf[..n], |success| {
+                    marker.filter(&buf[..n], |status| {
                         let mut input = capture.input.lock().unwrap();
-                        if let Some(line) = input.finish(success) {
+                        // The shell has returned even if the foreground poll
+                        // still points at the previous process for another tick.
+                        flags.set_shell_fg(true);
+                        let visible = input.running().is_some();
+                        if let Some(line) = input.finish(status) {
                             record_line(id, line, capture);
+                        } else if visible {
+                            capture.changed.send_replace(());
                         }
                     })
                 } else {
@@ -1007,6 +1017,14 @@ fn pump_reader(
                 }
             }
             Err(_) => break,
+        }
+    }
+    if let Some((_, capture, _)) = completion {
+        let mut input = capture.input.lock().unwrap();
+        let visible = input.running().is_some();
+        input.close();
+        if visible {
+            capture.changed.send_replace(());
         }
     }
     // Session ended: a sentinel lets the frontend print the exit state.
@@ -1610,15 +1628,41 @@ fn ws_port() -> u16 {
 }
 
 #[tauri::command]
-fn get_history(session_id: String) -> Vec<serde_json::Value> {
-    history()
-        .lock()
-        .unwrap()
-        .get(&session_id)
-        .iter()
-        .filter(|e| e.used_at != 0 || !history_input::legacy_artifact(&e.cmd))
-        .map(|e| json!({ "id": e.id, "cmd": e.cmd, "hits": e.hits, "usedAt": e.used_at }))
-        .collect()
+fn get_history(
+    state: tauri::State<AppState>,
+    session_id: String,
+    include_running: Option<bool>,
+) -> Vec<serde_json::Value> {
+    let session = state.sessions.get(&session_id);
+    let input = session
+        .as_ref()
+        .filter(|_| include_running == Some(true))
+        .map(|s| s.capture.input.lock().unwrap());
+    history_rows(&session_id, input.as_ref().and_then(|i| i.running()))
+}
+
+fn history_rows(session_id: &str, running: Option<(&str, u64)>) -> Vec<serde_json::Value> {
+    let history = history().lock().unwrap();
+    let entries = history.get(session_id);
+    let mut rows = Vec::new();
+    if let Some((cmd, since)) = running {
+        let prev = entries.iter().find(|e| e.cmd == cmd);
+        rows.push(json!({
+            "id": prev.map_or(0, |e| e.id),
+            "cmd": cmd,
+            "hits": prev.map_or(0, |e| e.hits),
+            "usedAt": since,
+            "running": true
+        }));
+    }
+    rows.extend(
+        entries
+            .iter()
+            .filter(|e| running.is_none_or(|(cmd, _)| e.cmd != cmd))
+            .filter(|e| e.used_at != 0 || !history_input::legacy_artifact(&e.cmd))
+            .map(|e| json!({ "id": e.id, "cmd": e.cmd, "hits": e.hits, "usedAt": e.used_at })),
+    );
+    rows
 }
 
 /// Delete only a record belonging to the requested workspace.

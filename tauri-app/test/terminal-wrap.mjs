@@ -70,12 +70,40 @@ for (const [engine, dpr] of [[webkit, 1], [chromium, 1.25]]) {
     const first = await grid();
     assert.ok(first.cols < prompt.length);
     assert.equal(sizes.length, 1, "启动阶段不得重复发送 resize");
+    // Resize the pane itself through several wrap counts, with existing
+    // output above the prompt. A suffix check alone misses duplicated rows.
+    await page.keyboard.type("echo keep-output");
+    await page.keyboard.press("Enter");
+    await check();
+    await page.keyboard.type("abc");
+    await check("abc");
+    await page.keyboard.press("ArrowLeft");
+    const resizePane = async width => {
+      await page.evaluate(w => {
+        const style = document.querySelector(".term-host").style;
+        if (w) style.setProperty("width", w + "px", "important");
+        else style.removeProperty("width");
+      }, width);
+      await page.waitForTimeout(230);
+    };
+    for (const width of [310,285,215,360,220,570,240,0]) {
+      await resizePane(width);
+      const g = await grid();
+      assert.equal(g.lines.join(""), prompt + "echo keep-outputkeep-output" + prompt + "abc", JSON.stringify(g));
+      assert.equal(g.x % g.cols, (prompt.length + 2) % g.cols, JSON.stringify(g));
+    }
+    await page.keyboard.type("X");
+    await page.keyboard.press("End");
+    await check("abXc");
+    await page.keyboard.press("Control+c");
+    await check();
+    const beforeFullScreen = sizes.length;
     await page.keyboard.type(String.raw`printf '\033[?1049h'; sleep .5; printf '\033[?1049l'`);
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => window.grid().alt);
     await page.waitForFunction(() => !window.grid().alt);
     await page.waitForTimeout(320);
-    assert.equal(sizes.length, 1, "切换全屏程序不能改变行列数");
+    assert.equal(sizes.length, beforeFullScreen, "切换全屏程序不能改变行列数");
     await check();
     await page.keyboard.type("fwfwf");
     await check("fwfwf");
@@ -116,6 +144,22 @@ for (const [engine, dpr] of [[webkit, 1], [chromium, 1.25]]) {
     assert.ok(await wheel(-100) < before);
     await wheel(100);
     assert.equal(await wheel(100), before, "连续缩放应能还原列数");
+    // A prompt first painted in a narrow split can have hard breaks
+    // interleaved with xterm's own wraps.
+    await resizePane(250);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    const transcript = () => page.evaluate(() => {
+      const b = document.querySelector(".term-host")._opennexTerm.buffer.active;
+      return Array.from({length:b.baseY + b.cursorY + 1}, (_, i) => b.getLine(i).translateToString(true)).join("");
+    });
+    const narrowText = await transcript();
+    assert.ok(narrowText.endsWith(prompt));
+    for (const width of [310,400,200,360,220,0]) {
+      await resizePane(width);
+      await check();
+      assert.equal(await transcript(), narrowText, JSON.stringify(await grid()));
+    }
     await page.evaluate(async () => {
       const { ReadlineRedraw } = await import("/src/terminal/readline.ts");
       const enc = new TextEncoder();
@@ -128,6 +172,7 @@ for (const [engine, dpr] of [[webkit, 1], [chromium, 1.25]]) {
           const output = [];
           const redraw = new ReadlineRedraw({
             modes: { bracketedPasteMode:true },
+            registerMarker:()=>({line:0,dispose(){}}),
             buffer: {active:{type, baseY:0, cursorY:0, getLine:i=>i===0?{translateToString:()=>prompt}:undefined}},
             write: part => output.push(...part),
           });
@@ -138,7 +183,7 @@ for (const [engine, dpr] of [[webkit, 1], [chromium, 1.25]]) {
           if (new TextDecoder().decode(new Uint8Array(output)) !== expected) throw Error("重画断点 "+split);
         }
       };
-      run(frame, header + prompt + "\x1b[0m");
+      run(frame, header.replace("\x1b[A","") + prompt + "\x1b[0m");
       run(frame, frame, "alternate");
       run(header+"不同\r\n\r输出", header+"不同\r\n\r输出");
       run("正常输出\r\n\r第二行", "正常输出\r\n\r第二行");

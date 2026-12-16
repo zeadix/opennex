@@ -17,11 +17,34 @@ pub struct Input {
     reports: bool,
     waiting: bool,
     candidate: Option<String>,
+    running_since: Option<u64>,
+    foreground_seen: bool,
+    interrupted: Option<std::time::Instant>,
     closed: bool,
 }
 
 impl Input {
+    pub fn observe_foreground(&mut self) {
+        self.foreground_seen = self.candidate.is_some();
+    }
+
+    // Only expose a candidate once a stable foreground process confirms
+    // the launch. Keep it out of persisted history and autocomplete.
+    pub fn mark_running(&mut self) -> bool {
+        if self.candidate.is_none() || self.running_since.is_some() {
+            return false;
+        }
+        self.observe_foreground();
+        self.running_since = Some(super::unix_ms());
+        true
+    }
+
+    pub fn running(&self) -> Option<(&str, u64)> {
+        Some((self.candidate.as_deref()?, self.running_since?))
+    }
+
     pub fn close(&mut self) {
+        self.running_since = None;
         self.closed = true;
         self.line.clear();
         self.candidate = None;
@@ -29,6 +52,14 @@ impl Input {
 
     pub fn submit(&mut self, input: &[u8], prompt: bool, mut record: impl FnMut(String)) {
         if self.closed {
+            return;
+        }
+        // Once a child has taken the foreground, Ctrl+C stops a launched
+        // program. At a prompt it cancels an unsubmitted line instead.
+        if self.foreground_seen {
+            if input == b"\x03" {
+                self.interrupted = Some(std::time::Instant::now());
+            }
             return;
         }
         if input.contains(&3) {
@@ -63,10 +94,20 @@ impl Input {
         self.waiting = true;
     }
 
-    pub fn finish(&mut self, success: bool) -> Option<String> {
+    pub fn finish(&mut self, status: u32) -> Option<String> {
+        // POSIX SIGINT, generic failure from PowerShell / Python handlers,
+        // and Windows STATUS_CONTROL_C_EXIT require an observed user stop.
+        let stopped = self.interrupted.take().is_some_and(|sent| {
+            matches!(status, 130 | 0xc000013a)
+                || (status == 1 && sent.elapsed() <= std::time::Duration::from_secs(2))
+        });
+        self.foreground_seen = false;
+        self.running_since = None;
         self.reports = true;
         self.waiting = false;
-        self.candidate.take().filter(|_| success && !self.closed)
+        self.candidate
+            .take()
+            .filter(|_| (status == 0 || stopped) && !self.closed)
     }
 }
 
@@ -181,7 +222,7 @@ impl Marker {
             tail: Vec::new(),
         }
     }
-    pub fn filter(&mut self, bytes: &[u8], mut finish: impl FnMut(bool)) -> Vec<u8> {
+    pub fn filter(&mut self, bytes: &[u8], mut finish: impl FnMut(u32)) -> Vec<u8> {
         let mut out = Vec::with_capacity(bytes.len());
         for &b in bytes {
             if self.tail.is_empty() && b != 27 {
@@ -202,7 +243,12 @@ impl Marker {
                 if status.is_empty() {
                     out.append(&mut self.tail);
                 } else {
-                    finish(status == b"0");
+                    finish(
+                        std::str::from_utf8(status)
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(u32::MAX),
+                    );
                     self.tail.clear();
                 }
             } else if !b.is_ascii_digit() || len > self.prefix.len() + 10 {
@@ -229,7 +275,7 @@ mod tests {
             let mut output = marker.filter(&bytes.as_bytes()[..i], |ok| results.push(ok));
             output.extend(marker.filter(&bytes.as_bytes()[i..], |ok| results.push(ok)));
             assert_eq!(output, "\x1b[32m中文\x1b[0m".as_bytes());
-            assert_eq!(results, [false, true]);
+            assert_eq!(results, [127, 0]);
         }
     }
 
@@ -239,12 +285,12 @@ mod tests {
         let mut saved = Vec::new();
         input.submit(b"unknown\r", true, |s| saved.push(s));
         assert_eq!(saved, ["unknown"]);
-        assert_eq!(input.finish(true), None);
+        assert_eq!(input.finish(0), None);
         input.submit(b"false\r", true, |_| panic!("early write"));
-        assert_eq!(input.finish(false), None);
+        assert_eq!(input.finish(1), None);
         input.submit(b"echo ok\r", true, |_| panic!("early write"));
-        assert_eq!(input.finish(true).as_deref(), Some("echo ok"));
-        assert_eq!(input.finish(true), None);
+        assert_eq!(input.finish(0).as_deref(), Some("echo ok"));
+        assert_eq!(input.finish(0), None);
         for cmd in [
             "API_KEY=test\r",
             " echo private\r",
@@ -253,26 +299,94 @@ mod tests {
             "\r",
         ] {
             input.submit(cmd.as_bytes(), true, |_| panic!("early write"));
-            assert_eq!(input.finish(true), None);
+            assert_eq!(input.finish(0), None);
         }
         input.submit(b"sleep 5\r", true, |_| panic!());
         input.submit(b"\x03", false, |_| panic!());
-        assert_eq!(input.finish(true), None);
+        assert_eq!(input.finish(0), None);
         input.submit(b"pwd\r", true, |_| panic!());
         input.close();
-        assert_eq!(input.finish(true), None);
+        assert_eq!(input.finish(0), None);
+    }
+
+    #[test]
+    fn interrupt_only_keeps_an_observed_launch() {
+        let mut input = Input::default();
+        input.finish(0);
+        let cmd = "python3 viewer.py target/dev/check/model.xml";
+        for status in [130, 1, 0xc000013a, 0, 127] {
+            input.submit(
+                format!("\x1b[200~{cmd}\x1b[201~\r").as_bytes(),
+                true,
+                |_| panic!(),
+            );
+            input.observe_foreground();
+            input.submit(b"\x03", false, |_| panic!());
+            assert_eq!(
+                input.finish(status).as_deref(),
+                (status != 127).then_some(cmd)
+            );
+            assert_eq!(input.finish(0), None);
+        }
+        for line in [
+            "unfinished\x03",
+            "echo '\r\x03",
+            "API_KEY=test\r",
+            "no_such_cmd\r",
+        ] {
+            input.submit(line.as_bytes(), true, |_| panic!());
+            input.submit(b"\x03", true, |_| panic!());
+            assert_eq!(input.finish(130), None);
+        }
+        input.submit(b"false\r", true, |_| panic!());
+        input.observe_foreground();
+        assert_eq!(input.finish(1), None);
+    }
+
+    #[test]
+    fn running_command_is_visible_until_its_actual_result() {
+        let id = "running-history-test";
+        let cmd = "python3 viewer.py target/dev/check/model.xml";
+        let mut input = Input::default();
+        input.finish(0);
+        for success in [true, false] {
+            let pasted = format!("\x1b[200~{cmd}\x1b[201~\r");
+            for chunk in pasted.as_bytes().chunks(3) {
+                input.submit(chunk, true, |_| panic!("early write"));
+            }
+            assert!(input.running().is_none());
+            assert!(input.mark_running());
+            assert!(!input.mark_running());
+            let rows = crate::history_rows(id, input.running());
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["cmd"], cmd);
+            assert_eq!(rows[0]["running"], true);
+            assert_eq!(rows[0]["hits"], if success { 0 } else { 1 });
+            input.submit(b"stdin\r", false, |_| panic!("stdin recorded"));
+            if let Some(line) = input.finish(u32::from(!success)) {
+                crate::history().lock().unwrap().record(id, line);
+            }
+            assert!(input.running().is_none());
+            let saved = crate::history_rows(id, None);
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0]["cmd"], cmd);
+            assert_eq!(saved[0]["hits"], 1);
+        }
+        crate::history().lock().unwrap().remove_session(id);
+        input.submit(b"export API_KEY=test\r", true, |_| panic!());
+        assert!(!input.mark_running());
     }
 
     #[test]
     fn pasted_commands_wait_for_enter_and_shell_result() {
         let mut input = Input::default();
-        input.finish(true);
+        input.finish(0);
         for b in "\x1b[<65;50;44M\x1b[Iec\x1b[12;43Rho \x1b[200~中文\x1b[201~\x1b[O".bytes() {
             input.submit(&[b], true, |_| panic!("premature write"));
         }
         assert!(!input.waiting);
         input.submit(b"\r", true, |_| panic!());
-        assert_eq!(input.finish(true).as_deref(), Some("echo 中文"));
+        assert_eq!(input.finish(0).as_deref(), Some("echo 中文"));
         for (text, success, expected) in [
             ("\x1b[200~pwd\r\x1b[201~\r", true, Some("pwd")),
             ("\x1b[200~false\x1b[201~\r", false, None),
@@ -284,7 +398,7 @@ mod tests {
             ("git status\r", true, Some("git status")),
         ] {
             input.submit(text.as_bytes(), true, |_| panic!());
-            assert_eq!(input.finish(success).as_deref(), expected);
+            assert_eq!(input.finish(u32::from(!success)).as_deref(), expected);
         }
     }
 
@@ -464,6 +578,30 @@ mod tests {
                         "bracketed={bracketed}, command={command}"
                     );
                 }
+                // Verify a real foreground process with the shell's own
+                // bracketed-paste mode and wait for the prompt after Ctrl+C.
+                crate::spawn_fg_poller(sessions.clone());
+                let cmd = "sleep 30";
+                if bracketed {
+                    submit(&format!("\x1b[200~{cmd}\x1b[201~"));
+                } else {
+                    submit(cmd);
+                }
+                wait(&|| s.capture.input.lock().unwrap().running().is_some());
+                assert!(!history()
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .iter()
+                    .any(|r| r.cmd == cmd));
+                s.capture
+                    .input
+                    .lock()
+                    .unwrap()
+                    .submit(b"\x03", false, |_| panic!());
+                s.writer.lock().unwrap().write_all(b"\x03").unwrap();
+                done();
+                assert_eq!(history().lock().unwrap().get(&id)[0].cmd, cmd);
             }
             let store = history().lock().unwrap();
             let row = store.get(&id).iter().find(|row| row.cmd == "pwd").unwrap();

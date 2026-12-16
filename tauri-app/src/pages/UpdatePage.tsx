@@ -1,123 +1,163 @@
+import {
+  FiAlertCircle,
+  FiArrowUpCircle,
+  FiCheckCircle,
+  FiDownload,
+  FiExternalLink,
+  FiFileText,
+  FiRefreshCw,
+  FiShield,
+} from "react-icons/fi";
 import { checkForUpdates, installTauriUpdate, releaseNotes, useUpdates } from "../updates";
 import { fmt } from "../i18n";
 import { useI18n } from "../i18n-context";
-import ReleaseNotes from "../components/ReleaseNotes";
+import "./update.css";
 
 const DOWNLOAD_PAGE = "https://opennex.zeadix.com/download";
+
+// The signed feed joins the Chinese and English lists with a blank line.
+function feedNotes(body: string, lang: string) {
+  const [zh, en] = body.trim().split(/\r?\n\s*\r?\n/);
+  return releaseNotes(zh.split(/\r?\n/), en?.split(/\r?\n/) ?? [], lang);
+}
 
 export default function UpdatePage({ lang }: { lang: string }) {
   const T = useI18n();
   const { current, checking, result, error, tauri } = useUpdates();
-  const available = tauri.available || !!result?.updateAvailable;
-  const notes = tauri.available && tauri.notes
-    ? tauri.notes.split("\n")
-    : result ? releaseNotes(
-      available ? result.changes : result.currentChanges,
-      available ? result.changesEn : result.currentChangesEn,
-      lang,
-    ) : [];
+  const busy = checking || tauri.downloading || tauri.installed;
+  const available = tauri.available || (!error && !!result?.updateAvailable);
+  const latest = (tauri.available ? tauri.version : result?.latest)?.replace(/^v/i, "") ?? "";
+  const manifestMatches = result?.latest.replace(/^v/i, "") === latest;
+  const entries =
+    result && (!available || manifestMatches)
+      ? releaseNotes(
+          available ? result.changes : result.currentChanges,
+          available ? result.changesEn : result.currentChangesEn,
+          lang,
+        )
+      : [];
+  const notes = (entries.length ? entries : tauri.available ? feedNotes(tauri.notes, lang) : [])
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const failed = !checking && !tauri.available && !!error;
+  const installError = tauri.available && tauri.error;
+  const showDownload = !busy && (installError || (!tauri.available && (available || tauri.unsupported)));
+  const status = checking
+    ? T.sChecking
+    : tauri.installed
+      ? T.sRestarting
+      : tauri.downloading
+        ? tauri.progress === 100
+          ? T.sInstalling
+          : tauri.progress >= 0
+            ? fmt(T.sDownloadingPct, { p: tauri.progress })
+            : T.sDownloading
+        : failed
+          ? T.sCheckFailed
+          : available
+            ? fmt(T.sNewFound, { v: latest })
+            : result
+              ? T.sUpToDate
+              : T.sNotChecked;
+  const Icon = busy ? FiRefreshCw : failed ? FiAlertCircle : available ? FiArrowUpCircle : FiCheckCircle;
+  const link = (
+    <a
+      className={"update-action" + (tauri.available ? "" : " primary")}
+      href={DOWNLOAD_PAGE}
+      target="_blank"
+      rel="noreferrer"
+    >
+      {T.sGoDownload}
+      <FiExternalLink size={14} />
+    </a>
+  );
 
   return (
-    <div className="flex h-full min-w-0 flex-col p-3">
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
-        <header className="space-y-2">
-          <h2 className="text-[15px] font-semibold">{T.sSoftwareUpdate}</h2>
-          <p className="text-[12px] text-[var(--text-dim)]">
-            {T.currentVersion} <span className="font-mono text-[var(--text)]">v{current ?? "—"}</span>
+    <article className="update-page">
+      <header className="update-hero">
+        <img src="/app-icon.png" width={48} height={48} alt="" draggable={false} />
+        <div>
+          <h2>
+            <span aria-hidden="true">OpenNex</span> {T.sSoftwareUpdate}
+          </h2>
+          <p>
+            {T.currentVersion} <code>v{current ?? "—"}</code>
           </p>
-          <p role="status" className="text-[12px] text-[var(--text)]">
-            {checking ? T.sChecking
-              : tauri.installed ? T.sRestarting
-              : tauri.available ? fmt(T.sNewFound, { v: tauri.version })
-              : error ? T.sCheckFailed
-              : tauri.unsupported ? T.sUpdateFallback
-              : available ? fmt(T.sNewFound, { v: result!.latest })
-              : result ? T.sUpToDate
-              : T.sNotChecked}
-          </p>
-        </header>
-        {error && !tauri.available && !tauri.unsupported && <p role="alert" className="break-words text-[12px] text-[var(--danger)]">{error}</p>}
-        {(available || tauri.unsupported) && (
-          <section className="space-y-2 rounded border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
-            {tauri.downloading ? (
-              <div className="space-y-1.5">
-                <p className="text-[12px] text-[var(--text)]">
-                  {tauri.progress >= 0 ? fmt(T.sDownloadingPct, { p: tauri.progress }) : T.sDownloading}
-                </p>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border)]">
-                  {tauri.progress >= 0
-                    ? (
-                      <div
-                        className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-200"
-                        style={{ width: `${tauri.progress}%` }}
-                      />
-                    )
-                    : (
-                      <div className="h-full w-1/3 animate-pulse rounded-full bg-[var(--accent)]" />
-                    )}
-                </div>
-              </div>
-            ) : tauri.installed ? (
-              <p className="text-[12px] text-[var(--success, var(--text))]">{T.sRestarting}</p>
-            ) : !tauri.available ? (
-              // 旧通道报有新版本但当前安装方式不能应用内更新（如 0.1.58 之前的
-              // 老版本没带更新器插件）——给出官网下载兜底。
-              <div className="space-y-1.5">
-                <a
-                  href={DOWNLOAD_PAGE}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-block rounded border border-[var(--border)] px-3 py-1.5 text-[12px] hover:bg-[var(--bg-hover)]"
-                >
-                  {T.sGoDownload}
-                </a>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] text-[var(--text-dim)]">{T.sAutoUpdateHint}</span>
-                <button
-                  onClick={() => void installTauriUpdate()}
-                  className="shrink-0 rounded border border-[var(--accent)] bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-white hover:opacity-90"
-                >
-                  {T.sInstallUpdate}
-                </button>
-              </div>
-            )}
-            {tauri.error && (
-              <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
-                <p role="alert" className="break-words text-[12px] text-[var(--danger)]">{tauri.error}</p>
-                <p className="text-[12px] text-[var(--text-dim)]">{T.sUpdateFallback}</p>
-                <a
-                  href={DOWNLOAD_PAGE}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-block rounded border border-[var(--border)] px-3 py-1.5 text-[12px] hover:bg-[var(--bg-hover)]"
-                >
-                  {T.sGoDownload}
-                </a>
-              </div>
-            )}
-          </section>
-        )}
-        <section className="border-t border-[var(--border)] pt-3">
-          <h3 className="mb-3 text-[12px] font-semibold">
-            {tauri.available ? fmt(T.sWhatsNewV, { v: tauri.version })
-              : available ? fmt(T.sWhatsNewV, { v: result!.latest })
-              : T.sCurrentNotes}
-          </h3>
-          {checking && !result && !tauri.available ? <p className="text-[12px] text-[var(--text-dim)]">{T.sLoadingRelease}</p>
-            : <ReleaseNotes lang={lang} notes={notes} />}
-        </section>
-      </div>
-      <footer className="mt-3 flex shrink-0 justify-end border-t border-[var(--border)] pt-3">
-        <button
-          disabled={checking || tauri.downloading}
-          onClick={() => void checkForUpdates()}
-          className="rounded border border-[var(--border)] px-3 py-1.5 text-[12px] hover:bg-[var(--bg-hover)] disabled:cursor-wait disabled:opacity-50"
+        </div>
+      </header>
+      <div className="update-info">
+        <div
+          className="update-state"
+          role="status"
+          data-state={busy ? "busy" : failed ? "error" : available ? "new" : "ok"}
         >
+          <Icon size={20} className={busy ? "animate-spin" : ""} />
+          <strong>{status}</strong>
+        </div>
+        {tauri.downloading && (
+          <progress
+            aria-label={T.sDownloading}
+            value={tauri.progress < 0 ? undefined : tauri.progress}
+            max={100}
+          />
+        )}
+        {(failed || installError) && (
+          <p className="update-error" role="alert">
+            {installError || error}
+          </p>
+        )}
+        {!checking && tauri.unsupported && <p>{T.sUpdateFallback}</p>}
+        {tauri.available && !tauri.installed && (
+          <p className="update-hint">
+            <FiShield size={14} />
+            {T.sAutoUpdateHint}
+          </p>
+        )}
+      </div>
+      {!failed && (
+        <section className="update-notes">
+          <h3>
+            <FiFileText size={15} />
+            {!checking && available ? fmt(T.sWhatsNewV, { v: latest }) : T.sCurrentNotes}
+          </h3>
+          {checking ? (
+            <p>{T.sLoadingRelease}</p>
+          ) : !notes.length ? (
+            <p>{T.sNoNotes}</p>
+          ) : (
+            <ul>
+              {notes.map((note, index) => {
+                const parts = note.match(/^(新增|修复|Add|Fix)[:：]\s*(.+)$/i);
+                return (
+                  <li key={index}>
+                    {parts ? (
+                      <span className="update-tag" data-add={/^(新增|add)$/i.test(parts[1])}>
+                        {parts[1]}
+                      </span>
+                    ) : (
+                      <i aria-hidden />
+                    )}
+                    <span>{parts?.[2] ?? note}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+      <footer>
+        <button className="update-action" disabled={busy} onClick={() => void checkForUpdates()}>
+          <FiRefreshCw size={14} />
           {checking ? T.sCheckingShort : T.recheck}
         </button>
+        {showDownload && link}
+        {tauri.available && !busy && (
+          <button className="update-action primary" onClick={() => void installTauriUpdate()}>
+            <FiDownload size={15} />
+            {T.sInstallUpdate}
+          </button>
+        )}
       </footer>
-    </div>
+    </article>
   );
 }

@@ -970,7 +970,7 @@ export default function App() {
     if (p === "terminal") {
       mainModel.doAction(Actions.selectTab(TERM_TAB_ID));
     } else {
-      openWindow(p, titles[p] ?? p, 640, 700);
+      openWindow(p, titles[p] ?? p, p === "update" ? 520 : 640, p === "update" ? 480 : 700);
     }
   };
 
@@ -1100,7 +1100,7 @@ export default function App() {
         themeId={themeId}
         onTheme={setThemeId}
         onPage={openPage}
-        updateAvailable={!!updates.result?.updateAvailable}
+        updateAvailable={updates.tauri.available || (!updates.error && !!updates.result?.updateAvailable)}
         currentVersion={updates.current ?? "—"}
         panelChecks={panelChecks}
         onTogglePanel={togglePanel}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FiChevronDown, FiPlus, FiGlobe, FiCircle, FiSidebar, FiChevronRight } from "react-icons/fi";
+import { FiArrowUpCircle, FiChevronDown, FiPlus, FiGlobe, FiCircle, FiSidebar, FiChevronRight } from "react-icons/fi";
 import { allThemes, getTheme } from "../theme/themes";
 import { LANGS, t, Lang } from "../i18n";
 import { loadShortcuts } from "../shortcuts/shortcuts";
@@ -188,14 +188,20 @@ export default function TopBar({
           {open === m.label && <div className="work-dropdown absolute top-full z-50">{renderItems(m.items ?? [])}</div>}
         </div>;
       })}
-      {updateAvailable && <button
-        onClick={() => onPage("update")}
-        className={`shrink-0 rounded px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)] ${updateAvailable ? "bg-[var(--accent-dim)] font-semibold text-[var(--accent)]" : "text-[var(--text-dim)]"}`}
+      <button
+        className="work-version"
+        title={T.updateCheck}
+        aria-label={[T.updateCheck, "v" + currentVersion, updateAvailable && T.cUpdateLatest].filter(Boolean).join(" · ")}
+        onClick={() => { setOpen(null); onPage("update"); }}
       >
-        {updateAvailable
-          ? T.cUpdateLatest
-          : T.updateCheck}
-      </button>}
+        <span className="version-number">v{currentVersion}</span>
+        {updateAvailable && (
+          <span className="version-alert" title={T.cUpdateLatest}>
+            <FiArrowUpCircle size={14} aria-hidden />
+            <span>{T.cUpdateLatest}</span>
+          </span>
+        )}
+      </button>
 
       {saveAsOpen && (
         <PromptDialog

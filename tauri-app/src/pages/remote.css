@@ -1,5 +1,6 @@
 .remote-panel {
-  height: 100%;
+  min-height: 0;
+  flex: 1;
   overflow: auto;
   color: var(--text);
   background: var(--work-paper);
@@ -8,7 +9,7 @@
 .remote-wrap {
   max-width: 480px;
   margin: auto;
-  padding: 20px clamp(12px, 5cqw, 26px);
+  padding: var(--tool-pad);
   font-size: 13px;
   display: flex;
   flex-direction: column;
@@ -18,7 +19,6 @@
 .remote-wrap svg {
   flex: none;
 }
-.remote-wrap header,
 .remote-wrap button,
 .remote-hint,
 .remote-summary div,
@@ -29,12 +29,6 @@
   align-items: center;
   gap: 7px;
 }
-.remote-wrap header {
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 13px;
-  flex-wrap: wrap;
-}
-.remote-wrap header > svg,
 .remote-wrap button[aria-pressed="true"] svg,
 .remote-url button {
   color: var(--accent);

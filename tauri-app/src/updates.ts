@@ -1,3 +1,4 @@
+import { version as buildVersion } from "../package.json";
 import { useSyncExternalStore } from "react";
 import { invoke } from "./terminal/tauri";
 import { check as pluginCheck, type Update } from "@tauri-apps/plugin-updater";
@@ -50,7 +51,7 @@ const TAURI_IDLE: TauriUpdateState = {
   unsupported: false,
 };
 
-let state: UpdateState = { current: null, checking: false, result: null, error: null, tauri: TAURI_IDLE };
+let state: UpdateState = { current: buildVersion, checking: false, result: null, error: null, tauri: TAURI_IDLE };
 const listeners = new Set<() => void>();
 let pending: Promise<void> | null = null;
 let started = false;
@@ -125,6 +126,7 @@ export async function installTauriUpdate(): Promise<void> {
 }
 
 export function checkForUpdates(): Promise<void> {
+  if (state.tauri.downloading || state.tauri.installed) return Promise.resolve();
   if (pending) return pending;
   publish({ checking: true, error: null, tauri: { ...TAURI_IDLE } });
   pending = (async () => {
@@ -145,7 +147,7 @@ export function startUpdateCheck() {
   if (started) return;
   started = true;
   void invoke<{ current: string }>("get_app_info")
-    .then((info) => publish({ current: info.current }))
+    .then((info) => { if (info?.current) publish({ current: info.current }); })
     .catch(() => {});
   void checkForUpdates();
 }

@@ -47,6 +47,9 @@ try {
             return "/test/export.json";
           }
           if (cmd === "get_history") {
+            if (args.includeRunning && window.running && args.sessionId === "1") {
+              return [window.running, ...window.hist];
+            }
             window.historyReads = (window.historyReads || 0) + 1;
             if (window.failRead) throw new Error("read");
             return args.sessionId === "1" ? window.hist : [{ id: 22, cmd: "pwd", hits: 1 }];
@@ -124,6 +127,16 @@ try {
       await open();
       await rows.first().waitFor();
       assert.equal(await input.evaluate((el) => el === document.activeElement), true);
+      await p.evaluate(() => {
+        window.running = { cmd: "python3 viewer.py model.xml", id: 0, hits: 0, running: true, usedAt: Date.now() };
+      });
+      srv.notifyHistory("1");
+      await rows.filter({ hasText: "python3 viewer.py" }).locator("small").waitFor();
+      assert.ok(!(await rows.first().innerText()).includes("×0"));
+      await p.evaluate(() => { window.running = null; });
+      srv.notifyHistory("1");
+      await rows.filter({ hasText: "python3 viewer.py" }).waitFor({ state: "detached" });
+      check("面板打开时实时显示运行中的指令，失败后撤回");
       srv.mark("1");
       await p.keyboard.type("git");
       await press("ArrowLeft");

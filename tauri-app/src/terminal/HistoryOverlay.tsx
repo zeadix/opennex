@@ -143,27 +143,34 @@ export default function HistoryOverlay({ sessionId, terminalName, scopes, initia
   }, [undo]);
 
   useEffect(() => {
-    let stale = false;
+    let request = 0;
+    const ids = range === "local" ? [sessionId] : scopes[range];
+    const refresh = async () => {
+      const token = ++request;
+      try {
+        const groups = await Promise.all(ids.map((id) =>
+          invoke<Entry[]>("get_history", { sessionId: String(id), includeRunning: true })
+        ));
+        if (!groups.every(Array.isArray)) throw Error();
+        if (token !== request) return;
+        setHistory(mergeEntries(groups));
+        setFailed(false);
+      } catch {
+        if (token === request) setFailed(true);
+      } finally {
+        if (token === request) setLoading(false);
+      }
+    };
+    const changed = (event: Event) => {
+      if (ids.includes((event as CustomEvent<number>).detail)) void refresh();
+    };
+    window.addEventListener("opennex-history-recorded", changed);
     setLoading(true);
     setFailed(false);
-    const ids = range === "local" ? [sessionId] : scopes[range];
-    Promise.all(ids.map((id) => invoke<Entry[]>("get_history", { sessionId: String(id) })))
-      .then((groups) => {
-        if (!groups.every(Array.isArray)) throw Error();
-        return mergeEntries(groups);
-      })
-      .then((rows) => {
-        if (!Array.isArray(rows)) throw new Error();
-        if (!stale) setHistory(rows);
-      })
-      .catch(() => {
-        if (!stale) setFailed(true);
-      })
-      .finally(() => {
-        if (!stale) setLoading(false);
-      });
+    void refresh();
     return () => {
-      stale = true;
+      ++request;
+      window.removeEventListener("opennex-history-recorded", changed);
     };
   }, [sessionId, revision, range, scopes]);
 
@@ -380,7 +387,8 @@ export default function HistoryOverlay({ sessionId, terminalName, scopes, initia
     try {
       if (id == null) await invoke("clear_history", args);
       else if (!(await invoke<boolean>("delete_history", { ...args, id }))) throw new Error();
-      setHistory((rows) => (id == null ? [] : rows.filter((r) => r.id !== id)));
+      setHistory((rows) => rows.filter((r) => r.running || (id != null && r.id !== id)));
+      setRevision((v) => v + 1);
       window.dispatchEvent(new CustomEvent("opennex-history-changed", { detail: { slot: sessionId, id } }));
       edit(null);
     } catch {
@@ -658,7 +666,7 @@ export default function HistoryOverlay({ sessionId, terminalName, scopes, initia
               {scope === "history" && range === "local" && (
                 <button
                   title={T.uClearHistory}
-                  disabled={!history.length}
+                  disabled={!history.some((entry) => entry.hits > 0)}
                   onClick={() =>
                     edit({
                       kind: "confirm",
@@ -755,7 +763,7 @@ export default function HistoryOverlay({ sessionId, terminalName, scopes, initia
                       <FiStar fill={locations.length ? "currentColor" : "none"} />
                     </button>
                   </div>
-                  {entry && <small title={T.uRunCount}>×{entry.hits}</small>}
+                  {entry?.running ? <small>{T.uRunning}</small> : entry && <small title={T.uRunCount}>×{entry.hits}</small>}
                 </div>
               );
             })}
@@ -840,7 +848,7 @@ export default function HistoryOverlay({ sessionId, terminalName, scopes, initia
                 <FiX />
               </button>
             ) : (
-              current.entry &&
+              current.entry && !current.entry.running &&
               scope !== "stars" &&
               range === "local" && (
                 <button

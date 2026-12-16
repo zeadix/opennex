@@ -56,6 +56,7 @@ export default function FloatingWindow({
         left: win.x,
         top: win.y,
         width: win.w,
+        maxWidth: win.id === "update" ? "calc(100% - 16px)" : undefined,
         // 高度随内容自适应；上限为 开窗高度 与 视口 可用高度中较小者，
         // 超出部分在内容区滚动 —— 短内容不再留大片空白。
         maxHeight: `min(${win.h}px, calc(100vh - 24px))`,

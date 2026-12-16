@@ -1,6 +1,7 @@
-import { useI18n } from '../i18n-context';
+import ToolPanel from "../components/ToolPanel";
+import { useI18n } from "../i18n-context";
 import { useEffect, useRef, useState } from "react";
-import { FiCpu, FiTerminal, FiGrid } from "react-icons/fi";
+import { FiActivity, FiCpu, FiTerminal, FiGrid } from "react-icons/fi";
 import { invoke } from "../terminal/tauri";
 import { focusedSlot } from "../terminal/registry";
 
@@ -39,16 +40,13 @@ function Sparkline({ points, hot }: { points: number[]; hot: boolean }) {
     );
   }
   const max = Math.max(100, ...points);
-  const step = w / (MAX_POINTS - 1);
+  const step = w / (points.length - 1);
   const path = points
     .map((p, i) => `${i === 0 ? "M" : "L"}${(i * step).toFixed(1)},${(h - (p / max) * (h - 8) - 4).toFixed(1)}`)
     .join(" ");
   return (
-    <svg
-      viewBox={`0 0 ${w} ${h}`}
-      preserveAspectRatio="none"
-      className="h-12 w-full rounded-md border border-[var(--bg-active)] bg-[var(--bg)]"
-    >
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="metric-graph" aria-hidden="true">
+      <path d={path + " L240,44 L0,44 Z"} fill={hot ? "var(--danger)" : "var(--accent)"} opacity=".09" />
       <path
         d={path}
         fill="none"
@@ -71,7 +69,9 @@ export default function SysmonPage({ active, getWsSlots }: { active: boolean; ge
   wsRef.current = getWsSlots;
   // CPU 采样历史（每 scope 最近 60 个点），驱动曲线图。
   const histRef = useRef<Record<"focused" | "workspace" | "app", number[]>>({
-    focused: [], workspace: [], app: [],
+    focused: [],
+    workspace: [],
+    app: [],
   });
 
   useEffect(() => {
@@ -112,44 +112,36 @@ export default function SysmonPage({ active, getWsSlots }: { active: boolean; ge
   ];
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto p-3">
-      <div className="w-full min-w-0">
-        <p className="mb-4 text-[11px] text-[var(--text-faint)]">
-          {T.uResourceHint}
-        </p>
-        <div className="space-y-3">
-          {rows.map((r) => {
-            const cpu = r.stat?.cpu ?? null;
-            const hot = (cpu ?? 0) >= 80;
-            const points = histRef.current[r.key] ?? [];
+    <ToolPanel title={T.sysmon} icon={FiActivity}>
+      <div className="tool-body">
+        <div className="tool-stack">
+          <p className="tool-sub">{T.uResourceHint}</p>
+          {rows.map(({ key, stat, icon, label }) => {
+            const hot = (stat?.cpu ?? 0) >= 80;
             return (
-              <div key={r.key} className="card-glow rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-4">
-                <div className="mb-2 flex items-center gap-2 text-[12.5px] font-semibold">
-                  <span className="text-[var(--text-dim)]">{r.icon}</span>
-                  {r.label}
-                  {r.stat ? (
-                    <span
-                      className="ml-auto font-mono text-[13px] font-bold"
-                      style={{ color: hot ? "var(--danger)" : "var(--accent)" }}
-                    >
-                      CPU {cpu!.toFixed(1)}%
-                    </span>
-                  ) : (
-                    <span className="ml-auto font-mono text-[12px] text-[var(--text-faint)]">—</span>
-                  )}
+              <section key={key} className="tool-card tool-metric">
+                <div className="tool-label">
+                  {icon}
+                  {label}
+                  <strong
+                    className="ml-auto font-mono text-[13px]"
+                    style={{ color: hot ? "var(--danger)" : "var(--accent)" }}
+                  >
+                    CPU {stat?.cpu != null ? stat.cpu.toFixed(1) + "%" : "—"}
+                  </strong>
                 </div>
-                <Sparkline points={points} hot={hot} />
-                <div className="mt-2 flex justify-between font-mono text-[11px] text-[var(--text-dim)]">
-                  <span>{T.uMemory} {r.stat ? fmtMem(r.stat.mem) : "—"}</span>
-                  {r.stat?.procs != null && (
-                    <span title={T.uResourceHint}>{T.uProcesses.replace("{n}", String(r.stat.procs))}</span>
-                  )}
-                </div>
-              </div>
+                <Sparkline points={histRef.current[key]} hot={hot} />
+                <footer className="tool-row tool-sub">
+                  <span>
+                    {T.uMemory} {stat ? fmtMem(stat.mem) : "—"}
+                  </span>
+                  {stat?.procs != null && <span>{T.uProcesses.replace("{n}", String(stat.procs))}</span>}
+                </footer>
+              </section>
             );
           })}
         </div>
       </div>
-    </div>
+    </ToolPanel>
   );
 }

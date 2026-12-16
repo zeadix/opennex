@@ -1,7 +1,7 @@
 import type { FavFolder } from "../favorites";
 import type { Workspace } from "../workspaces";
 
-export type Entry = { id: number; cmd: string; hits: number; usedAt?: number };
+export type Entry = { id: number; cmd: string; hits: number; running?: boolean; usedAt?: number };
 export type ScopeSlots = { workspace: number[]; host: number[]; hostLabel: string };
 
 // 只聚合仍在布局中的会话。SSH 配置使用账号、主机和端口，不根据标签名猜测。
@@ -32,6 +32,7 @@ export function mergeEntries(groups: Entry[][]) {
     if (!prev) result.set(row.cmd, { ...row });
     else {
       prev.hits += row.hits;
+      if (row.running) prev.running = true;
       prev.usedAt = Math.max(prev.usedAt ?? 0, row.usedAt ?? 0);
     }
   }

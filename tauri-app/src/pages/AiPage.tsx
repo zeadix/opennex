@@ -1,14 +1,43 @@
-import { useI18n } from '../i18n-context';
+import { useI18n, useLanguage } from "../i18n-context";
 import { useEffect, useRef, useState, useSyncExternalStore, KeyboardEvent } from "react";
-import { FiSend, FiCpu, FiPlay, FiSkipForward, FiPlus, FiTrash2, FiRefreshCw, FiClock , FiMessageSquare } from "react-icons/fi";
-import EmptyState from "../components/EmptyState";
+import {
+  FiSend,
+  FiCpu,
+  FiPlay,
+  FiSkipForward,
+  FiPlus,
+  FiTrash2,
+  FiRefreshCw,
+  FiClock,
+  FiCommand,
+  FiTerminal,
+  FiSettings,
+  FiServer,
+  FiArrowUpRight,
+  FiGitBranch,
+  FiAlertCircle,
+  FiShield,
+  FiCheck,
+  FiCopy,
+  FiX,
+} from "react-icons/fi";
+import ToolPanel from "../components/ToolPanel";
+import { assistantText } from "../locales/assistant";
+import { copyToClipboard } from "../terminal/clipboard";
+import { confirm } from "../confirm";
 import { invoke } from "../terminal/tauri";
-import { focusedSlot, sendTo } from "../terminal/registry";
+import { focusedSlot, sendTo, getFocusedSlot, subscribeFocusedSlot, insertCommand } from "../terminal/registry";
 import { addAiTask, getAiTasks, removeAiTask, stopAllTasks, subscribeAiTasks } from "../aiTasks";
 import { useAiChatState, setAiChatState, type AiChatState, type AiMsg, type PendingAction } from "../aiChatState";
 import {
-  AI_MODES, DEFAULT_MODEL_LIMIT_KTOKENS, budgetTokens, estimateTokens, fitMessages,
-  nextAiMode, parseAiMode, type AiPermissionMode,
+  AI_MODES,
+  DEFAULT_MODEL_LIMIT_KTOKENS,
+  budgetTokens,
+  estimateTokens,
+  fitMessages,
+  nextAiMode,
+  parseAiMode,
+  type AiPermissionMode,
 } from "../aiChat";
 
 type Msg = AiMsg;
@@ -54,9 +83,16 @@ function normalizeAiConfig(raw: any): AiConfig {
   c.permissionMode = parseAiMode(c.permissionMode);
   // 迁移：旧的单源字段 → sources/models（保留兼容）。
   if (!Array.isArray(c.sources) || c.sources.length === 0) {
-    c.sources = [{ id: "default", name: "默认模型源", baseUrl: c.baseUrl || DEF_BASE, apiKey: c.apiKey || "" }];
+    c.sources = [
+      {
+        id: "default",
+        name: c.baseUrl === DEF_BASE ? "OpenAI" : "API",
+        baseUrl: c.baseUrl || DEF_BASE,
+        apiKey: c.apiKey || "",
+      },
+    ];
   }
-  if (!Array.isArray(c.models) || c.models.length === 0) {
+  if (!Array.isArray(c.models)) {
     const m = String(c.model || "gpt-4o-mini").trim();
     c.models = m ? [{ id: "default::" + m, sourceId: "default", model: m }] : [];
   }
@@ -83,12 +119,17 @@ export function saveAiConfig(c: AiConfig) {
   localStorage.setItem(CFG_KEY, JSON.stringify(c));
 }
 
-function normalizeBaseUrl(u: string): string {
-  return String(u || "").replace(/\/+$/, "");
-}
-
 export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
   const T = useI18n();
+  const A = assistantText(useLanguage());
+  const slot = useSyncExternalStore(subscribeFocusedSlot, getFocusedSlot);
+  const draft = useRef<HTMLTextAreaElement>(null);
+  const [copied, setCopied] = useState(-1);
+  useEffect(() => {
+    if (copied < 0) return;
+    const id = window.setTimeout(() => setCopied(-1), 1400);
+    return () => window.clearTimeout(id);
+  }, [copied]);
   const [cfg, setCfg] = useState<AiConfig>(loadAiConfig);
   const persistCfg = (c: AiConfig) => {
     setCfg(c);
@@ -131,7 +172,7 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
   // 裸 Tab 不碰:它是键盘焦点移动键——以前在输入框里按 Tab 会把权限模式
   // 从「询问」切成「自由」(AI 的指令从此不再确认),等于误触解除保险。
   const onTabCycle = (e: KeyboardEvent) => {
-    if (e.key === "Tab" && e.shiftKey) {
+    if (e.key === "Tab" && e.shiftKey && e.target === draft.current && !busy) {
       e.preventDefault();
       setMode(nextAiMode(mode));
     }
@@ -141,16 +182,13 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
   const sourceOf = (m: AiModelRef | null | undefined) =>
     cfg.sources.find((s) => s.id === m?.sourceId) ?? cfg.sources[0] ?? null;
 
-  // ---- 定时任务执行（AI 面板内可见的任务列表） ---------------------------
-  const removeTask = (id: string) => removeAiTask(id);
-
   // ---- AI 控制界面：解析回复中的 @@ACTION 指令并按权限模式执行 ----------
   // consult: 全部阻止（仅提示）；ask: 会操作终端的指令（runAt 延时单次、
   // addSchedule 周期）进待确认队列，其余无害指令直接执行；free: 全部直接执行。
   const pendingLabel = (p: PendingAction) =>
     p.kind === "once"
-      ? `延后 ${p.delaySec ?? 0}s · ${p.command}`
-      : `每 ${p.everySec ?? 0}s · ${p.command}`;
+      ? `${A.once} · +${p.delaySec ?? 0}s · ${p.command}`
+      : `${A.repeat} · ${p.everySec ?? 0}s · ${p.command}`;
   const runActions = (
     content: string,
     mode: AiPermissionMode,
@@ -224,6 +262,10 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
   const send = async () => {
     const text = input.trim();
     if (!text || busy) return;
+    if (!activeModel()) {
+      setEditing(true);
+      return;
+    }
     const next: Msg[] = [...messages, { role: "user" as const, content: text }];
     setMessages(next);
     setInput("");
@@ -231,14 +273,25 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
     try {
       const am = activeModel();
       const src = sourceOf(am);
-      if (!am || !src) throw new Error("未配置模型源");
+      if (!am || !src) throw new Error(T.uConfigModel);
       // 界面快照 + 可用模型/任务/操作规范：让 AI 能理解并控制界面。
       const snap = typeof uiSnapshot === "function" ? uiSnapshot() : null;
       const sys = [
         "你是 OpenNex 终端管理器内置的 AI 助手，可以控制软件界面。",
         snap ? "当前界面状态(JSON)：" + JSON.stringify(snap) : "",
         "已添加模型：" + (cfg.models.map((m) => m.model).join(", ") || "无"),
-        "当前任务：" + (aiTasks.length ? JSON.stringify(aiTasks.map((t) => ({ id: t.id, kind: t.kind, everySec: t.everySec, runAtSec: t.runAtSec, command: t.command }))) : "无"),
+        "当前任务：" +
+          (aiTasks.length
+            ? JSON.stringify(
+                aiTasks.map((t) => ({
+                  id: t.id,
+                  kind: t.kind,
+                  everySec: t.everySec,
+                  runAtSec: t.runAtSec,
+                  command: t.command,
+                })),
+              )
+            : "无"),
         "要控制界面（延时执行、定时执行、停止任务、切换模型），在回复中用单独的行输出指令，每行一条，格式：",
         '@@ACTION {"action":"runAt","delaySec":5,"command":"top","slot":null}',
         '@@ACTION {"action":"addSchedule","everySec":20,"command":"ls","slot":null}',
@@ -247,7 +300,9 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
         "runAt：延时单次执行，delaySec 秒后执行一次即自动移除。addSchedule：周期执行，每 everySec 秒一次直到停止。",
         "涉及多个时间点的编排（如「5 秒后启动 top，运行 3 秒停止，再过 3 秒打印当前目录」）时，必须按时间顺序拆成多条 runAt，delaySec 从现在起累加（例：5、8、11，命令依次为 top、q、pwd）。",
         "slot 为终端编号（null/省略 = 当前聚焦终端）。除指令行外，用用户的语言正常简洁回答；不要虚构执行结果。",
-      ].filter(Boolean).join("\n");
+      ]
+        .filter(Boolean)
+        .join("\n");
       const reply = await invoke<string>("ai_chat", {
         baseUrl: src.baseUrl,
         apiKey: src.apiKey,
@@ -298,7 +353,9 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
           { role: "user", content: goal },
         ],
       });
-      const parsed = JSON.parse(reply.replace(/^[\s\S]*?```json\s*|```[\s\S]*$/g, "").trim() || reply.slice(reply.indexOf("{")));
+      const parsed = JSON.parse(
+        reply.replace(/^[\s\S]*?```json\s*|```[\s\S]*$/g, "").trim() || reply.slice(reply.indexOf("{")),
+      );
       const cmds: string[] = Array.isArray(parsed.commands) ? parsed.commands : [String(parsed)];
       setAgentPlan(cmds);
       setAgentStep(0);
@@ -340,7 +397,12 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
       ...c,
       sources: [
         ...c.sources,
-        { id: "src-" + Date.now().toString(36), name: "新模型源", baseUrl: "http://localhost:11434/v1", apiKey: "" },
+        {
+          id: "src-" + Date.now().toString(36),
+          name: A.source + " " + (c.sources.length + 1),
+          baseUrl: "http://localhost:11434/v1",
+          apiKey: "",
+        },
       ],
     }));
 
@@ -353,7 +415,7 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
       activeModelId:
         cfg.activeModelId && cfg.models.some((m) => m.id === cfg.activeModelId && m.sourceId !== sid)
           ? c.activeModelId
-          : c.models.filter((m) => m.sourceId !== sid)[0]?.id ?? "",
+          : (c.models.filter((m) => m.sourceId !== sid)[0]?.id ?? ""),
     }));
   };
 
@@ -375,21 +437,52 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
   const toggleModel = (sourceId: string, model: string) => {
     const id = sourceId + "::" + model;
     const has = cfg.models.some((m) => m.id === id);
-    const models = has
-      ? cfg.models.filter((m) => m.id !== id)
-      : [...cfg.models, { id, sourceId, model }];
+    const models = has ? cfg.models.filter((m) => m.id !== id) : [...cfg.models, { id, sourceId, model }];
     const activeModelId =
       cfg.activeModelId && models.some((m) => m.id === cfg.activeModelId)
         ? cfg.activeModelId
-        : models[0]?.id ?? "";
+        : (models[0]?.id ?? "");
     setCfg({ ...cfg, models, activeModelId });
-    saveAiConfig({ ...cfg, models, activeModelId });
   };
 
   const removeModel = (id: string) => {
     const models = cfg.models.filter((m) => m.id !== id);
-    const activeModelId = cfg.activeModelId === id ? models[0]?.id ?? "" : cfg.activeModelId;
-    persistCfg({ ...cfg, models, activeModelId });
+    const activeModelId = cfg.activeModelId === id ? (models[0]?.id ?? "") : cfg.activeModelId;
+    setCfg({ ...cfg, models, activeModelId });
+  };
+
+  useEffect(() => {
+    const el = draft.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + "px";
+  }, [input, editing, tab]);
+
+  const insertReply = async (msg: string, index: number) => {
+    const line = msg.split("\n").find((l) => l.trim() && !l.trim().startsWith("```")) ?? "";
+    let result = insertCommand(slot, line);
+    if (result === "append" || result === "remote") {
+      if (
+        !(await confirm({
+          title: T.hpOnly,
+          message: (result === "remote" ? T.hpRemote : T.hpAppend) + "\n" + line,
+        }))
+      )
+        return;
+      result = insertCommand(slot, line, result);
+    }
+    setInserted(result === "ok" ? index : -1);
+    if (result !== "ok") {
+      const detail =
+        result === "unsafe"
+          ? T.hpUnsafe
+          : result === "broadcast"
+            ? T.hpBroadcast
+            : result === "unavailable"
+              ? T.hpOffline
+              : T.hpPrompt;
+      window.dispatchEvent(new CustomEvent("opennex-toast", { detail }));
+    }
   };
 
   if (tab === "agent") {
@@ -402,14 +495,15 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
               {modeLabel(mode)}
             </span>
           </span>
-          <button className="text-[12px] text-[var(--text-dim)] hover:text-[var(--accent)]" onClick={() => setTab("chat")}>
+          <button
+            className="text-[12px] text-[var(--text-dim)] hover:text-[var(--accent)]"
+            onClick={() => setTab("chat")}
+          >
             {T.uChatMode}
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <div className="mb-3 text-[12px] text-[var(--text-dim)]">
-            {T.uAgentHint}
-          </div>
+          <div className="mb-3 text-[12px] text-[var(--text-dim)]">{T.uAgentHint}</div>
           <div className="flex gap-2">
             <input
               className="dialog-input"
@@ -419,34 +513,51 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
               onKeyDown={(e) => e.key === "Enter" && !busy && planGoal()}
               style={{ userSelect: "text" }}
             />
-            <button className="shrink-0 rounded-md bg-[var(--accent-dim)] px-4 text-[12px] text-[var(--accent)] hover:brightness-125 disabled:opacity-50"
-              disabled={busy || !input.trim()} onClick={planGoal}>
+            <button
+              className="shrink-0 rounded-md bg-[var(--accent-dim)] px-4 text-[12px] text-[var(--accent)] hover:brightness-125 disabled:opacity-50"
+              disabled={busy || !input.trim()}
+              onClick={planGoal}
+            >
               {busy ? T.uPlanning : T.uGeneratePlan}
             </button>
           </div>
           {agentPlan && (
             <div className="mt-4 space-y-2">
               {agentPlan.map((cmd, i) => (
-                <div key={i} className={`flex items-center gap-2 rounded-md border px-3 py-2 ${
-                  i < agentStep ? "border-[var(--border)] opacity-50" : "border-[var(--accent)]"
-                }`}>
+                <div
+                  key={i}
+                  className={`flex items-center gap-2 rounded-md border px-3 py-2 ${
+                    i < agentStep ? "border-[var(--border)] opacity-50" : "border-[var(--accent)]"
+                  }`}
+                >
                   <span className="font-mono text-[11px] text-[var(--text-faint)]">#{i + 1}</span>
                   <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{cmd}</span>
                   {i === agentStep && mode !== "consult" && (
                     <>
                       {/* 询问模式：逐步「执行」即逐条确认；自由模式额外提供全部执行。 */}
-                      <button className="flex items-center gap-1 rounded-md bg-[var(--accent-dim)] px-2.5 py-1 text-[11px] text-[var(--accent)]"
-                        onClick={() => { runStep(cmd); }}>
+                      <button
+                        className="flex items-center gap-1 rounded-md bg-[var(--accent-dim)] px-2.5 py-1 text-[11px] text-[var(--accent)]"
+                        onClick={() => {
+                          runStep(cmd);
+                        }}
+                      >
                         <FiPlay size={11} /> {T.uExecute}
                       </button>
                       {mode === "free" && (
-                        <button className="flex items-center gap-1 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)] hover:text-[var(--accent)]"
-                          onClick={runAll}>
+                        <button
+                          className="flex items-center gap-1 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)] hover:text-[var(--accent)]"
+                          onClick={runAll}
+                        >
                           {T.uRunAll}
                         </button>
                       )}
-                      <button className="flex items-center gap-1 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)]"
-                        onClick={() => { setAgentLog((l) => [...l, `⊘ ${T.uSkip}: ${cmd}`]); setAgentStep((s) => s + 1); }}>
+                      <button
+                        className="flex items-center gap-1 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)]"
+                        onClick={() => {
+                          setAgentLog((l) => [...l, `⊘ ${T.uSkip}: ${cmd}`]);
+                          setAgentStep((s) => s + 1);
+                        }}
+                      >
                         <FiSkipForward size={11} /> {T.uSkip}
                       </button>
                     </>
@@ -465,7 +576,9 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
           )}
           {agentLog.length > 0 && (
             <div className="mt-4 rounded-md border border-[var(--border)] bg-[var(--bg-panel)] p-3 font-mono text-[11px] text-[var(--text-dim)]">
-              {agentLog.map((l, i) => <div key={i}>{l}</div>)}
+              {agentLog.map((l, i) => (
+                <div key={i}>{l}</div>
+              ))}
             </div>
           )}
         </div>
@@ -474,325 +587,408 @@ export default function AiPage({ uiSnapshot }: { uiSnapshot?: () => unknown }) {
   }
 
   if (editing) {
+    const cancel = () => {
+      setCfg(loadAiConfig());
+      setFetched({});
+      setFetchErr({});
+      setEditing(false);
+    };
     return (
-      <div className="h-full overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-[560px] space-y-4">
-          <h2 className="text-[15px] font-semibold">{T.uAiSettings}</h2>
-
-          {/* ── 模型源管理 ── */}
-          <div className="space-y-3">
-            {cfg.sources.map((s, i) => {
-              const list = fetched[s.id] ?? null;
-              const err = fetchErr[s.id] ?? "";
-              const loading = !!fetching[s.id];
-              return (
-                <div key={s.id} className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-3">
-                  <div className="flex items-center gap-2">
-                    <input
-                      className="dialog-input !w-28"
-                      placeholder={T.uModelHint}
-                      value={s.name}
-                      onChange={(e) => setSource(i, { ...s, name: e.target.value })}
-                    />
+      <ToolPanel
+        title={T.uAiSettings}
+        icon={FiSettings}
+        actions={
+          <button className="icon-btn" title={T.uClose} onClick={cancel}>
+            <FiX size={16} />
+          </button>
+        }
+      >
+        <div
+          className="tool-body"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
+        >
+          <div className="tool-stack">
+            {cfg.sources.map((s, i) => (
+              <div key={s.id} className="tool-card ai-provider">
+                <div className="tool-label">
+                  <FiServer size={15} />
+                  {A.source} {i + 1}
+                  {cfg.sources.length > 1 && (
                     <button
-                      className="flex shrink-0 items-center gap-1 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-dim)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
-                      disabled={loading}
-                      title="从 /models 接口获取可用模型"
-                      onClick={() => fetchModelsFor(s.id)}
+                      className="icon-btn tool-danger ml-auto"
+                      title={T.uDelete}
+                      onClick={() => removeSource(i)}
                     >
-                      <FiRefreshCw size={11} className={loading ? "animate-spin" : ""} /> 获取模型列表
+                      <FiTrash2 size={14} />
                     </button>
-                    {cfg.sources.length > 1 && (
-                      <button
-                        className="ml-auto text-[var(--text-faint)] transition-colors hover:text-[var(--danger)]"
-                        title="删除此模型源"
-                        onClick={() => removeSource(i)}
-                      >
-                        <FiTrash2 size={13} />
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    className="dialog-input"
-                    placeholder="API Base URL（如 https://api.openai.com/v1）"
-                    value={s.baseUrl}
-                    onChange={(e) => setSource(i, { ...s, baseUrl: e.target.value })}
-                  />
-                  <input
-                    className="dialog-input"
-                    type="password"
-                    placeholder="API Key（本地服务可留空）"
-                    value={s.apiKey}
-                    onChange={(e) => setSource(i, { ...s, apiKey: e.target.value })}
-                  />
-                  {err && <div className="text-[11px] text-[var(--danger)]">⚠ {err}</div>}
-                  {list && (
-                    <div className="max-h-40 space-y-0.5 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg)] p-1.5">
-                      {list.length === 0 && <div className="px-2 py-1 text-[11px] text-[var(--text-faint)]">（空）</div>}
-                      {list.map((m) => {
-                        const id = s.id + "::" + m;
-                        const added = cfg.models.some((x) => x.id === id);
-                        return (
-                          <label
-                            key={m}
-                            className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 font-mono text-[11px] text-[var(--text-dim)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={added}
-                              onChange={() => toggleModel(s.id, m)}
-                              className="accent-[var(--accent)]"
-                            />
-                            <span className="min-w-0 flex-1 truncate">{m}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
                   )}
                 </div>
-              );
-            })}
-            <button
-              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[var(--border)] px-3 py-1.5 text-[12px] text-[var(--text-dim)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
-              onClick={addSource}
-            >
-              <FiPlus size={12} /> 添加模型源
-            </button>
-          </div>
-
-          {/* ── 已添加模型（对话中可切换）── */}
-          <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-3">
-            <div className="mb-2 text-[11px] font-semibold tracking-wider text-[var(--text-faint)]">
-              已添加模型（对话中可切换）
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {cfg.models.length === 0 && (
-                <span className="text-[11px] text-[var(--text-faint)]">尚未添加模型</span>
-              )}
-              {cfg.models.map((m) => (
-                <span
-                  key={m.id}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] ${
-                    cfg.activeModelId === m.id
-                      ? "border-[var(--accent)] text-[var(--accent)]"
-                      : "border-[var(--border)] text-[var(--text-dim)]"
-                  }`}
+                <label>
+                  {T.name}
+                  <input
+                    className="dialog-input"
+                    value={s.name}
+                    onChange={(e) => setSource(i, { name: e.target.value })}
+                  />
+                </label>
+                <label>
+                  {T.uApiBaseUrl}
+                  <input
+                    className="dialog-input"
+                    value={s.baseUrl}
+                    placeholder={DEF_BASE}
+                    onChange={(e) => setSource(i, { baseUrl: e.target.value })}
+                  />
+                </label>
+                <label>
+                  API Key
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    className="dialog-input"
+                    value={s.apiKey}
+                    placeholder={A.keyHint}
+                    onChange={(e) => setSource(i, { apiKey: e.target.value })}
+                  />
+                </label>
+                <button
+                  className="tool-btn"
+                  disabled={fetching[s.id] || !s.baseUrl.trim()}
+                  onClick={() => fetchModelsFor(s.id)}
                 >
-                  {m.model}
-                  <label
-                    className="flex items-center gap-1 font-sans text-[10px] text-[var(--text-faint)]"
-                    title={T.uModelLimitHint}
-                  >
+                  <FiRefreshCw size={13} className={fetching[s.id] ? "animate-spin" : ""} />
+                  {A.fetch}
+                </button>
+                {fetchErr[s.id] && (
+                  <p role="alert" className="text-[var(--danger)]">
+                    {fetchErr[s.id]}
+                  </p>
+                )}
+                {fetched[s.id] && (
+                  <div className="max-h-40 overflow-auto">
+                    {!fetched[s.id].length && T.noResults}
+                    {fetched[s.id].map((m) => (
+                      <label key={m} className="tool-row cursor-pointer py-1">
+                        <input
+                          type="checkbox"
+                          className="accent-[var(--accent)]"
+                          checked={cfg.models.some((x) => x.id === s.id + "::" + m)}
+                          onChange={() => toggleModel(s.id, m)}
+                        />
+                        {m}
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+            <button className="tool-btn border-dashed" onClick={addSource}>
+              <FiPlus size={14} />
+              {A.add}
+            </button>
+            <div>
+              <div className="tool-label">
+                {A.models}
+                <span className="tool-count">{cfg.models.length}</span>
+              </div>
+              {cfg.models.map((m) => (
+                <div className="tool-row tool-item flex-wrap" key={m.id}>
+                  <span className="min-w-0 flex-1 basis-24 font-mono text-xs">{m.model}</span>
+                  <label className="tool-row tool-sub" title={T.uModelLimitHint}>
                     {T.uModelLimit}
                     <input
                       type="number"
                       min={4}
                       max={2000}
-                      className="w-14 rounded border border-[var(--border)] bg-[var(--bg-panel)] px-1 text-[11px] text-[var(--text)] outline-none"
-                      value={m.limitKTokens ?? ""}
+                      className="dialog-input !w-16 !p-1"
                       placeholder={String(DEFAULT_MODEL_LIMIT_KTOKENS)}
+                      value={m.limitKTokens ?? ""}
                       onChange={(e) => {
-                        const v = parseInt(e.target.value, 10);
-                        const models = cfg.models.map((x) =>
-                          x.id === m.id
-                            ? { ...x, limitKTokens: Number.isFinite(v) && v > 0 ? v : undefined }
-                            : x,
-                        );
-                        persistCfg({ ...cfg, models });
+                        const n = parseInt(e.target.value, 10);
+                        setCfg({
+                          ...cfg,
+                          models: cfg.models.map((x) =>
+                            x.id === m.id ? { ...x, limitKTokens: n > 0 ? n : undefined } : x,
+                          ),
+                        });
                       }}
                     />
-                    {/* 单位注明：填 150 即 150k token，不是 150 个字符 */}
-                    <span className="font-mono">k</span>
+                    k
                   </label>
-                  <i
-                    className="not-italic text-[var(--text-faint)] transition-colors hover:text-[var(--danger)]"
-                    title="移除"
-                    onClick={() => removeModel(m.id)}
-                  >
-                    ✕
-                  </i>
-                </span>
+                  <button className="icon-btn tool-danger" title={T.uDelete} onClick={() => removeModel(m.id)}>
+                    <FiX size={14} />
+                  </button>
+                </div>
               ))}
             </div>
-            <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-faint)]">
-              勾选获取的模型列表即可添加；对话中可随时切换。
-            </p>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <button
-              className="rounded-md px-3 py-1.5 text-[12px] text-[var(--text-dim)] hover:text-[var(--text)]"
-              onClick={() => setEditing(false)}
-            >
-              {T.uBack}
-            </button>
-            <button
-              className="rounded-md bg-[var(--accent-dim)] px-3 py-1.5 text-[12px] text-[var(--accent)] hover:brightness-125"
-              onClick={() => { saveAiConfig(cfg); setEditing(false); }}
-            >
-              {T.save}
-            </button>
           </div>
         </div>
-      </div>
+        <footer className="tool-row ai-save">
+          <button className="tool-btn" onClick={cancel}>
+            {T.cancel}
+          </button>
+          <button
+            className="tool-btn tool-primary"
+            onClick={() => {
+              saveAiConfig(cfg);
+              setEditing(false);
+            }}
+          >
+            <FiCheck size={14} />
+            {T.save}
+          </button>
+        </footer>
+      </ToolPanel>
     );
   }
 
-  // ---- 对话页 ------------------------------------------------------------
+  const examples = [
+    [FiTerminal, A.explain],
+    [FiAlertCircle, A.debug],
+    [FiGitBranch, A.git],
+  ] as const;
   return (
-    <div className="flex h-full flex-col" onKeyDown={onTabCycle}>
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-2.5">
-        <select
-          className="min-w-0 max-w-[60%] rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-2 py-1 text-[12px] text-[var(--text)] outline-none"
-          value={cfg.activeModelId}
-          onChange={(e) => persistCfg({ ...cfg, activeModelId: e.target.value })}
+    <ToolPanel
+      title={T.ai}
+      icon={FiCommand}
+      className="ai-panel"
+      actions={
+        <button
+          className="icon-btn"
+          title={T.uConfigModel}
+          aria-label={T.uConfigModel}
+          disabled={busy}
+          onClick={() => setEditing(true)}
         >
-          {cfg.models.map((m) => {
-            const src = sourceOf(m);
-            return (
-              <option key={m.id} value={m.id}>
-                {m.model} · {src?.name ?? ""}
-              </option>
-            );
-          })}
-        </select>
-        <button className="shrink-0 text-[12px] text-[var(--text-dim)] hover:text-[var(--accent)]"
-          onClick={() => setEditing(true)}>{T.uConfigure}</button>
-      </div>
-
-      {/* 定时任务列表（AI 创建的延时/定时执行命令），按时间顺序展示 */}
-      {aiTasks.length > 0 && (
-        <div className="border-b border-[var(--border)] px-5 py-2">
-          <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-dim)]">
-            <FiClock size={11} /> 定时任务（{aiTasks.length}）
-            <button
-              className="ml-auto font-normal text-[var(--danger)] hover:underline"
-              onClick={() => stopAllTasks()}
-            >
-              全部停止
-            </button>
-          </div>
-          <div className="space-y-1">
-            {aiTasks.map((t) => (
-              <div key={t.id} className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11px]">
-                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${t.enabled ? "bg-[var(--success)]" : "bg-[var(--text-faint)]"}`} />
-                <span className="min-w-0 flex-1 truncate">{t.label}</span>
-                <span className="shrink-0 rounded border border-[var(--border)] px-1 text-[10px] text-[var(--text-faint)]">
-                  {t.kind === "once" ? `单次 · ${t.slot ?? focusedSlot.value}` : `周期 · ${t.everySec}s`}
-                </span>
-                <button className="shrink-0 text-[var(--danger)] hover:underline" onClick={() => removeAiTask(t.id)}>停止</button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        {messages.length === 0 && (
-          <div className="pt-10">
-            <EmptyState
-              icon={<FiMessageSquare size={18} />}
-              text={T.uChatEmpty}
-              actionLabel={T.uConfigModel}
-              onAction={() => setEditing(true)}
-            />
+          <FiSettings size={16} />
+        </button>
+      }
+    >
+      <div className="ai-space" onKeyDown={onTabCycle}>
+        {/* 定时任务列表（AI 创建的延时/定时执行命令），按时间顺序展示 */}
+        {aiTasks.length > 0 && (
+          <div className="ai-tasks">
+            <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-dim)]">
+              <FiClock size={11} /> {A.tasks} · {aiTasks.length}
+              <button
+                className="ml-auto font-normal text-[var(--danger)] hover:underline"
+                onClick={() => stopAllTasks()}
+              >
+                {A.stopAll}
+              </button>
+            </div>
+            <div className="space-y-1">
+              {aiTasks.map((t) => (
+                <div
+                  key={t.id}
+                  className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11px]"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${t.enabled ? "bg-[var(--success)]" : "bg-[var(--text-faint)]"}`}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{t.label}</span>
+                  <span className="shrink-0 rounded border border-[var(--border)] px-1 text-[10px] text-[var(--text-faint)]">
+                    {t.kind === "once" ? `${A.once} · ${t.slot ?? slot}` : `${A.repeat} · ${t.everySec}s`}
+                  </span>
+                  <button
+                    className="shrink-0 text-[var(--danger)] hover:underline"
+                    onClick={() => removeAiTask(t.id)}
+                  >
+                    {A.stop}
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
-        <div className="space-y-3">
-          {messages.map((m, i) => (
-            <div key={i} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
-              <div
-                className={`max-w-[80%] whitespace-pre-wrap rounded-lg px-3.5 py-2.5 text-[13px] leading-relaxed ${
-                  m.role === "user"
-                    ? "bg-[var(--accent-dim)] text-[var(--text)]"
-                    : "border border-[var(--border)] bg-[var(--bg-panel)]"
-                }`}
-                style={m.role === "assistant" && m.content.startsWith("⚠") ? { color: "var(--danger)" } : undefined}
-              >
-                {m.content}
-              </div>
-              {m.role === "assistant" && !m.content.startsWith("⚠") && (
-                <button
-                  className="mt-1 rounded-md border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--text-dim)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-40"
-                  disabled={mode === "consult"}
-                  title={mode === "consult" ? T.uBlockedByConsult : undefined}
-                  onClick={() => {
-                    const firstLine = m.content.split("\n").find((l) => l.trim()) ?? "";
-                    const ok = sendTo(focusedSlot.value, new TextEncoder().encode(firstLine));
-                    setInserted(ok ? i : -1);
-                  }}
-                >
-                  ⤓ {T.insertToTerminal}{inserted === i ? " ✓" : ""}
-                </button>
-              )}
-            </div>
-          ))}
-          {busy && (
-            <div className="text-[12px] text-[var(--text-faint)]">{T.uThinking}</div>
-          )}
-          <div ref={bottomRef} />
-        </div>
-      </div>
-      {/* 询问模式：AI 请求创建定时任务时的确认条 */}
-      {pendingSchedules.length > 0 && (
-        <div className="border-t border-[var(--border)] bg-[var(--bg-panel)] px-5 py-2">
-          <div className="mb-1 text-[11px] text-[var(--text-dim)]">{T.uConfirmSchedule}</div>
-          <div className="space-y-0.5">
-            {pendingSchedules.map((p, i) => (
-              <div key={i} className="truncate font-mono text-[11px] text-[var(--text-dim)]">
-                {pendingLabel(p)} → 终端 {p.slot ?? focusedSlot.value}
-              </div>
-            ))}
-          </div>
-          <div className="mt-1.5 flex gap-2">
-            <button
-              className="rounded-md bg-[var(--accent-dim)] px-3 py-1 text-[11px] text-[var(--accent)] hover:brightness-125"
-              onClick={() => {
-                for (const p of pendingSchedules) {
-                  addAiTask(p);
-                }
-                setPendingSchedules([]);
-              }}
-            >
-              {T.uAllow}
-            </button>
-            <button
-              className="rounded-md border border-[var(--border)] px-3 py-1 text-[11px] text-[var(--text-dim)] hover:text-[var(--danger)]"
-              onClick={() => setPendingSchedules([])}
-            >
-              {T.uDeny}
-            </button>
-          </div>
-        </div>
-      )}
 
-      <div className="border-t border-[var(--border)] p-3">
-        <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-3 py-2 focus-within:border-[var(--accent)]">
-          {/* 权限模式下拉：与输入框同高，左侧；Tab 在面板聚焦时循环切换 */}
-          <select
-            className="shrink-0 self-stretch rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 text-[11px] text-[var(--text)] outline-none"
-            value={mode}
-            onChange={(e) => setMode(e.target.value as AiPermissionMode)}
-          >
-            {AI_MODES.map((m) => (
-              <option key={m} value={m}>
-                {modeLabel(m)}
-              </option>
+        <div className="tool-body ai-feed">
+          {!messages.length && (
+            <div className="ai-welcome">
+              <div className="ai-mark" aria-hidden="true">
+                <FiTerminal size={26} />
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M9 4Q10 13 18 14Q10 15 9 24Q8 15 0 14Q8 13 9 4M19 0Q20 5 24 5Q20 6 19 11Q18 6 14 5Q18 5 19 0" />
+                </svg>
+              </div>
+              <h3>{A.welcome}</h3>
+              <p className="tool-sub">{A.hint}</p>
+              <div className="ai-examples">
+                {examples.map(([Icon, example]) => (
+                  <button
+                    key={example}
+                    onClick={() => {
+                      setInput(input ? input + "\n" + example : example);
+                      draft.current?.focus();
+                    }}
+                  >
+                    <Icon size={15} />
+                    <span>{example}</span>
+                    <FiArrowUpRight size={14} />
+                  </button>
+                ))}
+              </div>
+              <button className="tool-btn" onClick={() => setEditing(true)}>
+                <FiSettings size={13} />
+                {T.uConfigModel}
+              </button>
+            </div>
+          )}
+          <div className="tool-stack" role="log">
+            {messages.map((m, i) => (
+              <div key={i} className="ai-turn" data-role={m.role}>
+                {m.role === "assistant" && (
+                  <div className="tool-label">
+                    <FiCommand size={14} />
+                    {T.ai}
+                  </div>
+                )}
+                <div className="ai-message" data-error={m.content.startsWith("⚠")}>
+                  {m.content}
+                </div>
+                {m.role === "assistant" && !m.content.startsWith("⚠") && (
+                  <div className="tool-row mt-1">
+                    <button
+                      className="icon-btn"
+                      title={copied === i ? T.uCopied : T.copy}
+                      onClick={async () => {
+                        if (await copyToClipboard(m.content)) setCopied(i);
+                        else window.dispatchEvent(new CustomEvent("opennex-toast", { detail: T.hpCopyError }));
+                      }}
+                    >
+                      {copied === i ? <FiCheck size={14} /> : <FiCopy size={14} />}
+                    </button>
+                    <button
+                      className="tool-btn"
+                      disabled={mode === "consult"}
+                      title={mode === "consult" ? T.uBlockedByConsult : T.hpNote}
+                      onClick={() => insertReply(m.content, i)}
+                    >
+                      {inserted === i ? <FiCheck size={13} /> : <FiTerminal size={13} />}
+                      {T.insertToTerminal}
+                    </button>
+                  </div>
+                )}
+              </div>
             ))}
-          </select>
-          <input
-            className="min-w-0 flex-1 bg-transparent text-[13px] outline-none"
-            placeholder={T.uAskHint}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && send()}
-            style={{ userSelect: "text" }}
-          />
-          <button className="icon-btn" title={T.uSend} onClick={send} disabled={busy}>
-            <FiSend size={15} />
-          </button>
+            {busy && (
+              <div className="tool-row tool-sub">
+                <FiRefreshCw className="animate-spin" />
+                {T.uThinking}
+              </div>
+            )}
+            <div ref={bottomRef} />
+          </div>
+        </div>
+        {/* 询问模式：AI 请求创建定时任务时的确认条 */}
+        {pendingSchedules.length > 0 && (
+          <div className="ai-tasks">
+            <div className="mb-1 text-[11px] text-[var(--text-dim)]">{T.uConfirmSchedule}</div>
+            <div className="space-y-0.5">
+              {pendingSchedules.map((p, i) => (
+                <div key={i} className="whitespace-pre-wrap font-mono text-[11px] text-[var(--text-dim)]">
+                  {pendingLabel(p)} → #{p.slot ?? slot}
+                </div>
+              ))}
+            </div>
+            <div className="mt-1.5 flex gap-2">
+              <button
+                className="rounded-md bg-[var(--accent-dim)] px-3 py-1 text-[11px] text-[var(--accent)] hover:brightness-125"
+                onClick={() => {
+                  for (const p of pendingSchedules) {
+                    addAiTask(p);
+                  }
+                  setPendingSchedules([]);
+                }}
+              >
+                {T.uAllow}
+              </button>
+              <button
+                className="rounded-md border border-[var(--border)] px-3 py-1 text-[11px] text-[var(--text-dim)] hover:text-[var(--danger)]"
+                onClick={() => setPendingSchedules([])}
+              >
+                {T.uDeny}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="ai-composer">
+          <div className="tool-row ai-context">
+            <FiTerminal size={14} />
+            <span title={T.uCurrentTerminal}>
+              <span className="ai-target-label">{T.uCurrentTerminal} </span>#{slot || "—"}
+            </span>
+            <select
+              className="tool-select"
+              value={cfg.activeModelId}
+              aria-label={A.models}
+              disabled={busy || !cfg.models.length}
+              onChange={(e) => persistCfg({ ...cfg, activeModelId: e.target.value })}
+            >
+              {!cfg.models.length && <option value="">{T.uConfigModel}</option>}
+              {cfg.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.model} · {sourceOf(m)?.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="ai-box">
+            <textarea
+              ref={draft}
+              rows={2}
+              value={input}
+              aria-label={T.uAskHint}
+              placeholder={T.uAskHint}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing &&
+                  e.nativeEvent.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            />
+            <div className="tool-row">
+              <label className="ai-permission" data-mode={mode}>
+                <FiShield size={14} />
+                <select
+                  aria-label={A.permissions}
+                  value={mode}
+                  disabled={busy}
+                  onChange={(e) => setMode(e.target.value as AiPermissionMode)}
+                >
+                  {AI_MODES.map((m) => (
+                    <option key={m} value={m}>
+                      {modeLabel(m)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="tool-btn tool-primary ml-auto"
+                title={T.uSend + " (Enter)"}
+                aria-label={T.uSend}
+                onClick={send}
+                disabled={busy || !input.trim()}
+              >
+                <FiSend size={14} />
+                <span>{T.uSend}</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
+    </ToolPanel>
   );
 }

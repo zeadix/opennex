@@ -432,6 +432,40 @@ img, svg { -webkit-user-drag: none; }
 .work-new:enabled:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .work-menu > button { height: 31px; gap: 5px; color: var(--text); border-radius: 6px; }
 .theme-menu { margin-left: auto; }
+.work-version, .version-alert {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  border-radius: 6px;
+}
+.work-version {
+  height: 31px;
+  padding: 0 6px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.version-number { font: 12px var(--mono); }
+.version-alert {
+  padding: 3px 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.work-version:hover { background: var(--bg-hover); color: var(--text); }
+.work-version:active { background: var(--accent-soft); }
+.work-version:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 1100px) {
+  .version-alert { padding: 4px; }
+  .version-alert span { display: none; }
+}
+@media (max-width: 950px) {
+  .work-menu .menu-detail { display: none; }
+}
+@media (max-width: 720px) {
+  .work-new span { display: none; }
+}
 .menu-detail { font-size: 12px; color: var(--text-dim); max-width: 125px; overflow: hidden; text-overflow: ellipsis; }
 .work-dropdown, .shell-picker {
   background: var(--work-paper);

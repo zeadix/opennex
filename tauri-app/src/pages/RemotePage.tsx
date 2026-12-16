@@ -1,3 +1,4 @@
+import ToolPanel from "../components/ToolPanel";
 import { remoteText } from "../locales/remote";
 import { getFocusedSlot, subscribeFocusedSlot } from "../terminal/registry";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -102,18 +103,16 @@ export default function RemotePage({ remote, workspace, locked, slots, active, w
     if (url) setCopied((await copyToClipboard(url)) ? T.uCopiedClipboard : T.hpCopyError);
   };
   return (
-    <div className="remote-panel">
-      <section className="remote-wrap">
-        <header>
-          <FiSmartphone size={18} />
-          <strong>{T.phoneRemote}</strong>
+    <ToolPanel title={T.phoneRemote} icon={FiSmartphone} actions={<div className="tool-row ml-auto">
           <span role="status" className="remote-state" data-live={online && !error}>
             {status}
           </span>
-          <button title={R.refresh} aria-label={R.refresh} disabled={busy} onClick={refresh}>
+          <button className="icon-btn" title={R.refresh} aria-label={R.refresh} disabled={busy} onClick={refresh}>
             <FiRefreshCw />
           </button>
-        </header>
+      </div>}>
+      <div className="remote-panel">
+      <section className="remote-wrap">
         {error && (
           <div className="remote-warn" role="alert">
             <FiAlertCircle />
@@ -267,6 +266,7 @@ export default function RemotePage({ remote, workspace, locked, slots, active, w
           </>
         )}
       </section>
-    </div>
+      </div>
+    </ToolPanel>
   );
 }

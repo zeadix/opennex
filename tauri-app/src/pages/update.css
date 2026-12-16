@@ -1,0 +1,99 @@
+.update-page {
+  --line: color-mix(in srgb,var(--text) 13%, var(--work-paper));
+  --secondary: color-mix(in srgb,var(--text-dim) 80%,var(--text));
+  --pad: clamp(14px, 4vw, 24px);
+  background: var(--work-paper);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.update-hero, .update-state, .update-notes h3, .update-hint, .update-page footer, .update-action {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.update-page svg { flex: none }
+.update-hero {
+  position: relative;
+  padding: 22px var(--pad);
+  gap: 15px;
+  background: linear-gradient(110deg,var(--work-paper) 35%,var(--accent-soft));
+  border-bottom: 1px solid var(--border);
+  isolation: isolate;
+}
+.update-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 62%;
+  z-index: -1;
+  background: radial-gradient(var(--accent) 1px, transparent 1.3px) center / 12px 12px;
+  opacity: .25;
+  mask-image: linear-gradient(to right,transparent,black);
+}
+.update-hero img { flex: none; border-radius: 12px }
+.update-hero h2 { font-size: 17px; font-weight: 600; line-height: 1.35 }
+.update-hero h2 span { font-size: 19px; letter-spacing: -.5px }
+.update-page p { color: var(--secondary); font-size: 12px }
+.update-hero p { margin-top: 4px }
+.update-hero code { margin-left: 5px; font: 12px var(--mono); color: var(--text) }
+.update-info, .update-notes { margin-inline: var(--pad); padding-block: 19px }
+.update-state { font-size: 15px; line-height: 1.5 }
+.update-state strong, .update-notes h3 { font-weight: 600 }
+.update-state svg { color: var(--accent) }
+.update-state[data-state=ok] svg { color: var(--success) }
+.update-state[data-state=error] svg { color: var(--danger) }
+.update-info p { margin-top: 8px }
+.update-info .update-error {
+  padding: 10px 12px;
+  background: color-mix(in srgb,var(--danger) 8%,transparent);
+  color: var(--text);
+  border-radius: 8px;
+  white-space: pre-wrap;
+}
+.update-info progress { display: block; width: 100%; height: 8px; margin-top: 12px; accent-color: var(--accent) }
+.update-notes { border-top: 1px solid var(--border); padding-bottom: 24px }
+.update-notes h3 { margin-bottom: 13px }
+.update-notes svg { color: var(--secondary) }
+.update-notes li { display: flex; align-items: flex-start; gap: 10px; font-size: 13px }
+.update-notes li + li { margin-top: 11px }
+.update-notes i { flex: none; width: 5px; height: 5px; margin: 8px 5px; border-radius: 50%; background: var(--accent) }
+.update-tag {
+  flex: none;
+  text-align: center;
+  min-width: 38px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--work-canvas);
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 550;
+}
+.update-tag[data-add=true] { background: var(--accent-soft); color: var(--accent) }
+.update-notes li span:last-child, .update-error { user-select: text; -webkit-user-select: text }
+.update-page footer {
+  position: sticky;
+  bottom: 0;
+  padding: 13px var(--pad);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  background: var(--work-paper);
+  border-top: 1px solid var(--border);
+}
+.update-action {
+  padding: 7px 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  gap: 7px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 550;
+  transition: background .15s;
+}
+.update-action:first-child:not(:last-child) { margin-right: auto }
+.update-action:not(.primary):not(:disabled):hover { background: var(--bg-hover) }
+.update-action.primary { background: var(--accent); color: var(--bg); border-color: transparent }
+.update-action.primary:hover { filter: brightness(1.08) }
+.update-action:active:not(:disabled) { transform: translateY(1px) }
+.update-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.update-action:disabled { opacity: .55; cursor: wait }

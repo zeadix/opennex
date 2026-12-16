@@ -1,4 +1,5 @@
-import { useI18n } from '../i18n-context';
+import ToolPanel from "../components/ToolPanel";
+import { useI18n } from "../i18n-context";
 import { useState } from "react";
 import { FiCopy, FiEdit2, FiPlus, FiServer, FiTrash2 } from "react-icons/fi";
 import EmptyState from "../components/EmptyState";
@@ -41,17 +42,27 @@ export default function SshPage({
 
   const openForm = (h?: SshHost) => {
     setEditingId(h?.id ?? null);
-    setForm(h ? { name: h.name, user: h.user, host: h.host, port: h.port } : { name: "", user: "", host: "", port: 22 });
+    setForm(
+      h ? { name: h.name, user: h.user, host: h.host, port: h.port } : { name: "", user: "", host: "", port: 22 },
+    );
     setAdding(true);
   };
 
+  const valid =
+    !!form.host.trim() && !!form.user.trim() && Number.isInteger(form.port) && form.port > 0 && form.port <= 65535;
   const submit = () => {
-    if (!form.host || !form.user) return;
+    if (!valid) return;
     if (editingId != null) {
       onHosts(
         hosts.map((h) =>
           h.id === editingId
-            ? { ...h, name: form.name || `${form.user}@${form.host}`, user: form.user, host: form.host, port: form.port || 22 }
+            ? {
+                ...h,
+                name: form.name || `${form.user}@${form.host}`,
+                user: form.user,
+                host: form.host,
+                port: form.port || 22,
+              }
             : h,
         ),
       );
@@ -71,90 +82,158 @@ export default function SshPage({
   };
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto p-3">
-      <div className="w-full min-w-0">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold">{T.sshHosts}</h2>
-          <button
-            onClick={() => (adding ? (setAdding(false), setEditingId(null)) : openForm())}
-            className="flex items-center gap-1.5 rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-          >
-            <FiPlus size={13} /> {T.uNew}
+    <ToolPanel
+      title={T.sshHosts}
+      icon={FiServer}
+      actions={
+        !adding &&
+        hosts.length > 0 && (
+          <button className="tool-btn tool-primary" onClick={() => openForm()}>
+            <FiPlus size={14} />
+            {T.uNew}
           </button>
-        </div>
-
-        {adding && (
-          <div className="mb-4 space-y-2 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-4">
-            <div className="grid grid-cols-2 gap-2">
-              <input className="dialog-input" placeholder={T.name} value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })} />
-              <input className="dialog-input" placeholder={T.port} value={form.port}
-                onChange={(e) => setForm({ ...form, port: Number(e.target.value) || 22 })} />
-              <input className="dialog-input col-span-2" placeholder={T.hostAddr} value={form.host}
-                onChange={(e) => setForm({ ...form, host: e.target.value })} />
-              <input className="dialog-input col-span-2" placeholder={T.user} value={form.user}
-                onChange={(e) => setForm({ ...form, user: e.target.value })} />
-            </div>
-            <div className="flex justify-end gap-2 pt-1">
-              <button className="rounded-md px-3 py-1.5 text-[12px] text-[var(--text-dim)] hover:text-[var(--text)]"
-                onClick={() => setAdding(false)}>{T.cancel}</button>
-              <button className="rounded-md bg-[var(--accent-dim)] px-3 py-1.5 text-[12px] text-[var(--accent)] hover:brightness-125"
-                onClick={submit}>{editingId != null ? T.uSaveChanges : T.save}</button>
-            </div>
-          </div>
-        )}
-
-        <div className="space-y-1.5">
-          {hosts.length === 0 && (
+        )
+      }
+    >
+      <div className="tool-body">
+        <div className="tool-stack">
+          {adding && (
+            <form
+              className="tool-card space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submit();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                  e.stopPropagation();
+                  setAdding(false);
+                }
+              }}
+            >
+              <h3 className="tool-label">{editingId != null ? T.uEdit : T.uNew} · SSH</h3>
+              <div className="grid grid-cols-[minmax(0,1fr)_80px] gap-2">
+                <label className="tool-sub">
+                  {T.name}
+                  <input
+                    autoFocus
+                    className="dialog-input"
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  />
+                </label>
+                <label className="tool-sub">
+                  {T.port}
+                  <input
+                    className="dialog-input"
+                    type="number"
+                    required
+                    min={1}
+                    max={65535}
+                    value={form.port || ""}
+                    onChange={(e) => setForm({ ...form, port: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="tool-sub col-span-2">
+                  {T.hostAddr}
+                  <input
+                    className="dialog-input"
+                    required
+                    placeholder="example.com"
+                    value={form.host}
+                    onChange={(e) => setForm({ ...form, host: e.target.value })}
+                  />
+                </label>
+                <label className="tool-sub col-span-2">
+                  {T.user}
+                  <input
+                    className="dialog-input"
+                    required
+                    value={form.user}
+                    onChange={(e) => setForm({ ...form, user: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="tool-row justify-end">
+                <button type="button" className="tool-btn" onClick={() => setAdding(false)}>
+                  {T.cancel}
+                </button>
+                <button disabled={!valid} className="tool-btn tool-primary">
+                  {editingId != null ? T.uSaveChanges : T.save}
+                </button>
+              </div>
+            </form>
+          )}
+          {!adding && !hosts.length && (
             <EmptyState
-              icon={<FiServer size={18} />}
+              icon={<FiServer size={21} />}
               text={T.noHosts}
               actionLabel={T.uNew}
               onAction={() => openForm()}
             />
           )}
           {hosts.map((h) => (
-            <div key={h.id}
-              className="group flex cursor-pointer items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-4 py-3 transition-colors hover:border-[var(--accent)]"
-              onClick={() => onConnect(h)}>
-              <FiServer size={16} className="text-[var(--text-faint)]" />
-              <div className="min-w-0 flex-1">
-                <div className="text-[13px]">{h.name}</div>
-                <div className="font-mono text-[11px] text-[var(--text-faint)]">
-                  {h.user}@{h.host}:{h.port}
-                </div>
+            <div key={h.id} className="tool-row tool-card ssh-row flex-wrap !gap-1">
+              <button
+                className="tool-row grow basis-32 text-left hover:text-[var(--accent)]"
+                onClick={() => onConnect(h)}
+              >
+                <FiServer size={16} color="var(--accent)" />
+                <span className="min-w-0">
+                  <strong className="block font-medium">
+                    {h.name === h.user + "@" + h.host ? h.host : h.name}
+                  </strong>
+                  <span className="tool-sub font-mono">
+                    {h.user}@{h.host}:{h.port}
+                  </span>
+                </span>
+              </button>
+              <div className="ml-auto flex">
+                <button
+                  className="icon-btn"
+                  title={T.uEdit}
+                  onClick={() => {
+                    openForm(h);
+                  }}
+                >
+                  <FiEdit2 size={14} />
+                </button>
+                <button
+                  className="icon-btn"
+                  title={T.uDuplicateHost}
+                  onClick={() => {
+                    const copy: SshHost = {
+                      ...h,
+                      id: Date.now(),
+                      name: T.uHostCopyName.replace("{name}", () => h.name),
+                    };
+                    onHosts([...hosts, copy]);
+                  }}
+                >
+                  <FiCopy size={14} />
+                </button>
+                <button
+                  className="icon-btn tool-danger"
+                  title={T.uDelete}
+                  onClick={async () => {
+                    // 删除主机配置不可恢复:先确认。
+                    if (
+                      !(await confirm({
+                        title: T.uDelete,
+                        message: T.uDeleteHostConfirm.replace("{name}", () => h.name),
+                      }))
+                    )
+                      return;
+                    onHosts(hosts.filter((x) => x.id !== h.id));
+                  }}
+                >
+                  <FiTrash2 size={14} />
+                </button>
               </div>
-              <button className="icon-btn opacity-0 group-hover:opacity-100 hover:!text-[var(--accent)]"
-                title={T.uEdit}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openForm(h);
-                }}>
-                <FiEdit2 size={14} />
-              </button>
-              <button className="icon-btn opacity-0 group-hover:opacity-100 hover:!text-[var(--accent)]"
-                title={T.uDuplicateHost}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const copy: SshHost = { ...h, id: Date.now(), name: T.uHostCopyName.replace("{name}", () => h.name) };
-                  onHosts([...hosts, copy]);
-                }}>
-                <FiCopy size={14} />
-              </button>
-              <button className="icon-btn opacity-0 group-hover:opacity-100 hover:!text-[var(--danger)]"
-                title={T.uDelete}
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  // 删除主机配置不可恢复:先确认。
-                  if (!(await confirm({ title: T.uDelete, message: T.uDeleteHostConfirm.replace("{name}", () => h.name) }))) return;
-                  onHosts(hosts.filter((x) => x.id !== h.id));
-                }}>
-                <FiTrash2 size={14} />
-              </button>
             </div>
           ))}
         </div>
       </div>
-    </div>
+    </ToolPanel>
   );
 }
