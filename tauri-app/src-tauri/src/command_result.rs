@@ -1,6 +1,6 @@
 //! A command is only a candidate until the same interactive shell reports
 //! its result. The signal is private to this PTY, not a match on error text.
-use super::{platform, private_command, LineBuf};
+use super::{history_input::LineBuf, platform, private_command};
 use portable_pty::CommandBuilder;
 use std::sync::Mutex;
 
@@ -39,7 +39,7 @@ impl Input {
             self.line.clear();
             return;
         }
-        let lines = self.line.feed(input);
+        let (lines, returns) = self.line.feed(input);
         if !self.reports {
             // Unknown shell / user profile replaced our integration.
             for line in lines {
@@ -47,10 +47,6 @@ impl Input {
             }
             return;
         }
-        let returns = input
-            .iter()
-            .filter(|&&b| matches!(b, b'\r' | b'\n'))
-            .count();
         if returns == 0 || (!self.waiting && lines.is_empty()) {
             return;
         }
@@ -267,33 +263,87 @@ mod tests {
         assert_eq!(input.finish(true), None);
     }
 
+    #[test]
+    fn pasted_commands_wait_for_enter_and_shell_result() {
+        let mut input = Input::default();
+        input.finish(true);
+        for b in "\x1b[<65;50;44M\x1b[Iec\x1b[12;43Rho \x1b[200~中文\x1b[201~\x1b[O".bytes() {
+            input.submit(&[b], true, |_| panic!("premature write"));
+        }
+        assert!(!input.waiting);
+        input.submit(b"\r", true, |_| panic!());
+        assert_eq!(input.finish(true).as_deref(), Some("echo 中文"));
+        for (text, success, expected) in [
+            ("\x1b[200~pwd\r\x1b[201~\r", true, Some("pwd")),
+            ("\x1b[200~false\x1b[201~\r", false, None),
+            ("\x1b[200~echo ok\rsecond\x1b[201~\r", true, None),
+            ("\x1b[200~export API_KEY=test\x1b[201~\r", true, None),
+            ("\x1b[200~ echo hidden\x1b[201~\r", true, None),
+            ("\x1b[A\r", true, None),
+            ("\x1b[<0;18;23m\r", true, None),
+            ("git status\r", true, Some("git status")),
+        ] {
+            input.submit(text.as_bytes(), true, |_| panic!());
+            assert_eq!(input.finish(success).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn fallback_capture_ignores_paste_delimiters_and_damaged_lines() {
+        let mut input = Input::default();
+        let mut saved = vec![];
+        for text in [
+            "git \x1b[200~status\x1b[201~\r",
+            "\x1b[200~one\rsecret\rthree\x1b[201~\r",
+            "echo 错\x7f好\r",
+            "echo \x1b[Dedit\r",
+            "\x1b[200~cancel\x1b[201~\x03ls\r",
+        ] {
+            input.submit(text.as_bytes(), true, |cmd| saved.push(cmd));
+        }
+        input.submit(b"echo \xe4\xb8\r", true, |_| panic!("invalid UTF-8"));
+        input.submit(b"\x1b[200~private\x1b[201~\r", false, |_| {
+            panic!("not a prompt")
+        });
+        assert_eq!(saved, ["git status", "echo 好", "ls"]);
+    }
+
+    #[test]
+    fn old_control_tails_are_distinct_from_shell_expressions() {
+        use crate::history_input::legacy_artifact;
+        for text in ["[A", "[<65;50;44M", "[<0;18;27do it", "[201~", "[C损坏�"] {
+            assert!(legacy_artifact(text));
+        }
+        for text in [
+            "[ -e foo ]",
+            "[[ -f x ]]",
+            "[ABC]*",
+            "echo '[201~'",
+            "echo 中文",
+        ] {
+            assert!(!legacy_artifact(text));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn interactive_shells_only_commit_success_and_preserve_exit_code() {
         use crate::{history, spawn_pty, SessionMap};
         use std::sync::Arc;
         use std::time::{Duration, Instant};
-        let wait = |check: &dyn Fn() -> bool| {
-            let until = Instant::now() + Duration::from_secs(5);
-            while !check() {
-                assert!(
-                    Instant::now() < until,
-                    "timed out waiting for shell response"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
+        let pwsh = std::env::var("OPENNEX_TEST_PWSH").unwrap_or_else(|_| "/usr/bin/pwsh".into());
         for (prog, opts) in [
             ("/bin/bash", vec!["--noprofile", "--norc"]),
             ("/bin/sh", vec![]),
             ("/bin/dash", vec!["-l"]),
             ("/bin/zsh", vec![]),
             ("/usr/bin/fish", vec![]),
-            ("/usr/bin/pwsh", vec!["-NoProfile"]),
+            (pwsh.as_str(), vec!["-NoProfile"]),
         ] {
             if !std::path::Path::new(prog).is_file() {
                 continue;
             }
+            eprintln!("Testing interactive shell: {prog}");
             let id = format!("result-{prog}");
             let sessions: Arc<SessionMap> = Arc::default();
             let command = std::iter::once(prog)
@@ -313,6 +363,33 @@ mod tests {
             )
             .unwrap();
             let s = sessions.get(&id).unwrap();
+            // In this headless PTY there is no xterm.js to answer PSReadLine's
+            // cursor position queries. Respond to each request once, even if
+            // the escape sequence was split across reader chunks.
+            let cursor = std::cell::Cell::new(0);
+            let wait = |check: &dyn Fn() -> bool| {
+                let until = Instant::now() + Duration::from_secs(10);
+                while !check() {
+                    assert!(Instant::now() < until, "shell response timeout: {prog}");
+                    let output = s.scrollback.lock().unwrap();
+                    let requests = output[cursor.get()..]
+                        .windows(4)
+                        .filter(|w| *w == b"\x1b[6n")
+                        .count();
+                    cursor.set(output.len().saturating_sub(3));
+                    drop(output);
+                    for _ in 0..requests {
+                        let report = b"\x1b[1;1R";
+                        s.capture
+                            .input
+                            .lock()
+                            .unwrap()
+                            .submit(report, true, |_| panic!("cursor report recorded"));
+                        s.writer.lock().unwrap().write_all(report).unwrap();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
             wait(&|| s.capture.input.lock().unwrap().reports);
             let submit = |line: &str| {
                 let bytes = format!("{line}\r");
@@ -334,7 +411,7 @@ mod tests {
                     "failed: {prog} {line}"
                 );
             }
-            if prog != "/usr/bin/pwsh" {
+            if prog != pwsh {
                 submit("false");
                 done();
                 assert!(history().lock().unwrap().get(&id).is_empty());
@@ -365,8 +442,18 @@ mod tests {
                 submit("pwd");
                 done();
             }
+            if prog == "/bin/bash" {
+                submit("bind 'set enable-bracketed-paste on'");
+                done();
+                submit("\x1b[200~echo 中文\x1b[201~");
+                done();
+                assert_eq!(history().lock().unwrap().get(&id)[0].cmd, "echo 中文");
+                submit("\x1b[200~false\x1b[201~");
+                done();
+                assert_eq!(history().lock().unwrap().get(&id)[0].cmd, "echo 中文");
+            }
             let store = history().lock().unwrap();
-            let row = &store.get(&id)[0];
+            let row = store.get(&id).iter().find(|row| row.cmd == "pwd").unwrap();
             assert_eq!(row.cmd, "pwd");
             assert_eq!(row.hits, 2);
             drop(store);

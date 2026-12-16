@@ -4,14 +4,14 @@ import { build } from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), "opennex-updates-"));
   await build({
     stdin: {
       contents: 'export * from "./src/updates";',
-      resolveDir: new URL("../", import.meta.url).pathname,
+      resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     },
     outfile: join(dir, "updates.mjs"), bundle: true, platform: "node", format: "esm",
     plugins: [{ name: "mock-ipc", setup(b) {

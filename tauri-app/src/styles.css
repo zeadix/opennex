@@ -73,8 +73,22 @@ img, svg { -webkit-user-drag: none; }
 @font-face {
   font-family: "OpenNex CJK";
   font-style: normal;
+  font-weight: 300;
+  src: url("./assets/fonts/opennex-cjk-light.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenNex CJK";
+  font-style: normal;
   font-weight: 400;
   src: url("./assets/fonts/opennex-cjk.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenNex CJK";
+  font-style: normal;
+  font-weight: 500;
+  src: url("./assets/fonts/opennex-cjk-medium.woff2") format("woff2");
   font-display: swap;
 }
 
@@ -399,9 +413,9 @@ img, svg { -webkit-user-drag: none; }
   align-items: center;
   gap: 8px;
 }
-.work-brand { flex: 0 1 auto; max-width: 26vw; padding: 0 12px 0 16px; font-size: 16px; min-width: 48px; }
-.work-brand strong { letter-spacing: -.4px; overflow: hidden; }
-.work-brand > .icon-btn { margin-left: auto; }
+.work-brand { flex: 0 1 auto; max-width: 26vw; padding: 0 12px 0 16px; font-size: 16px; min-width: max-content; }
+.work-brand strong { letter-spacing: -.4px; }
+.work-brand > .icon-btn { flex: none; margin-left: auto; }
 .work-brand[data-rail=true] { width: 80px; padding: 0 9px; }
 .work-brand[data-rail=true] :is(.brand-menu svg,strong) { display: none; }
 .work-new {
@@ -500,7 +514,7 @@ img, svg { -webkit-user-drag: none; }
 @media (max-width: 990px) {
   .menu-detail { max-width: 100px; }
   .work-top { gap: 1px; }
-  .work-brand { max-width: 170px; }
+  .work-brand { max-width: 170px; padding-inline: 9px; gap: 5px; }
 }
 @media (max-width: 820px) {
   .work-brand { max-width: 85px; }
@@ -513,8 +527,8 @@ img, svg { -webkit-user-drag: none; }
   align-items: center;
   gap: 8px;
 }
-.brand-menu { min-width: 0; height: 32px; border-radius: 6px; }
-.brand-menu img { flex: none; }
+.brand-menu { flex: none; gap: 6px; height: 32px; border-radius: 6px; }
+.brand-menu > * { flex: none; }
 .brand-menu svg { color: var(--text-dim); }
 .brand-menu:hover, .work-menu > button:hover, .work-menu > button[aria-expanded=true],
 .work-option:hover, .work-option:focus-visible { background: var(--bg-hover); color: var(--text); }

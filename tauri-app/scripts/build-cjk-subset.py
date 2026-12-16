@@ -10,10 +10,13 @@ on every OS with the same glyphs.
 
 Usage:
     curl -LO https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMono-NF-CN.zip
-    unzip MapleMono-NF-CN.zip MapleMono-NF-CN-Regular.ttf LICENSE.txt
+    unzip MapleMono-NF-CN.zip MapleMono-NF-CN-{Regular,Light,Medium}.ttf LICENSE.txt
     pip install fonttools brotli
     python3 scripts/build-cjk-subset.py MapleMono-NF-CN-Regular.ttf \
         src/assets/fonts/opennex-cjk.woff2 src/assets/fonts/LICENSE-MapleMono.txt LICENSE.txt
+
+For Light and Medium, use the corresponding TTF and output paths
+src/assets/fonts/opennex-cjk-light.woff2 and opennex-cjk-medium.woff2.
 
 License: SIL Open Font License 1.1 — subsetting is a "Modified Version"; the
 family is renamed to OpenNex CJK and the license text must ship with the font.
@@ -83,8 +86,10 @@ def main(src: str, dst: str, license_out: str, license_in: str) -> None:
     sub.subset(font)
 
     names = font["name"]
-    renamed = {1: "OpenNex CJK", 3: "OpenNexCJK-Regular", 4: "OpenNex CJK Regular",
-               6: "OpenNexCJK-Regular", 16: "OpenNex CJK", 17: "Regular"}
+    style = {300: "Light", 400: "Regular", 500: "Medium"}[font["OS/2"].usWeightClass]
+    renamed = {1: "OpenNex CJK", 2: style, 3: f"OpenNexCJK-{style}",
+               4: f"OpenNex CJK {style}", 6: f"OpenNexCJK-{style}",
+               16: "OpenNex CJK", 17: style}
     names.names = [n for n in names.names if n.nameID not in renamed or n.platformID != 3]
     for nid, value in renamed.items():
         names.setName(value, nid, 3, 1, 0x409)

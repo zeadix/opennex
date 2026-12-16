@@ -10,12 +10,22 @@ export const DEFAULT_TERM_FONT =
   '"Noto Sans Mono CJK SC", "Sarasa Mono SC", "Maple Mono NF CN", "PingFang SC", ' +
   '"Microsoft YaHei", ui-monospace, monospace';
 
-/** 终端挂载前预载回退字体。画布渲染器把字形栅格化进图集,字体到位前画进去
- *  的是回退字形;提前请求可让首屏就直接用上内置字体(字体只在本地,毫秒级)。 */
-export function preloadTermFallback(): void {
-  try {
-    void document.fonts?.load?.(`16px "${TERM_CJK_FAMILY}"`, "中→✓");
-  } catch {
-    /* FontFaceSet 不可用:退回按需加载 */
-  }
+/** 保留自选字体的原生常规和粗体，仅调整内置字体栈。 */
+export function terminalFontOptions() {
+  const fontFamily = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || DEFAULT_TERM_FONT;
+  const builtin = fontFamily === DEFAULT_TERM_FONT;
+  return {
+    fontFamily,
+    fontWeight: builtin ? 300 : 400,
+    fontWeightBold: builtin ? 500 : 700,
+  };
+}
+
+/** 首次输出前同时加载普通文本和 ANSI 粗体，防止画布缓存临时回退字形。 */
+export async function preloadTermFonts(size: number): Promise<void> {
+  if (!document.fonts?.load) return;
+  const { fontFamily, fontWeight, fontWeightBold } = terminalFontOptions();
+  await Promise.allSettled([fontWeight, fontWeightBold].map(weight =>
+    document.fonts.load(`${weight} ${size}px ${fontFamily}`, "W中→✓")
+  ));
 }

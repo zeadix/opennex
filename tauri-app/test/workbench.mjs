@@ -28,6 +28,27 @@ try {
       await page.waitForFunction(() => window.__starts);
       const click = selector => page.locator(selector).first().click();
       const choose = text => page.locator(".work-dropdown").getByText(text,{exact:true}).click();
+      await page.evaluate(() => document.fonts.ready);
+      for (const [width, zoom] of [[1024, 1.25], [900, 1], [821, 1]]) {
+        await page.locator(".work-top").evaluate((bar, scale) => {
+          bar.parentElement.style.zoom = scale;
+        }, zoom);
+        await page.setViewportSize({width, height:640});
+        if (width < 1000) {
+          await click('.work-brand[data-rail="true"] > .icon-btn');
+          await page.locator(".brand-menu strong").waitFor();
+        }
+        const fits = await page.locator(".brand-menu").evaluate(button => {
+          const text = button.querySelector("strong");
+          const arrow = button.querySelector("svg").getBoundingClientRect();
+          const rect = text.getBoundingClientRect();
+          const toggle = button.parentElement.querySelector(".icon-btn").getBoundingClientRect();
+          return rect.width > 0 && text.scrollWidth <= text.clientWidth &&
+            rect.right + 4 <= arrow.left && arrow.width > 0 && arrow.right < toggle.left;
+        });
+        assert.ok(fits, "OpenNex 标题应完整显示且与箭头分开 " + width);
+      }
+      await page.setViewportSize({width:1024, height:640});
       await click(".theme-menu > button");
       await choose("OpenNex Light");
       await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--term-background").trim() === "#ffffff");

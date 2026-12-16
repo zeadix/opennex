@@ -38,7 +38,7 @@ const KEY = "opennex-settings";
 
 export const defaultSettings: Settings = {
   shell: "",
-  fontSize: 13,
+  fontSize: 14,
   autoMatch: true,
   suggestSource: "auto",
   followCursor: true,
@@ -56,14 +56,19 @@ export const defaultSettings: Settings = {
 
 export function loadSettings(): Settings {
   try {
-    return { ...defaultSettings, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    // 旧版连出厂字号也会写入。只迁移旧默认组合，之后手动选回 13px 仍可保留。
+    if (saved?.fontDefaultsVersion == null && !saved.termFont && saved.fontSize === 13) {
+      saved.fontSize = defaultSettings.fontSize;
+    }
+    return { ...defaultSettings, ...saved };
   } catch {
     return { ...defaultSettings };
   }
 }
 
 export function saveSettings(s: Settings) {
-  localStorage.setItem(KEY, JSON.stringify(s));
+  localStorage.setItem(KEY, JSON.stringify({ ...s, fontDefaultsVersion: 2 }));
 }
 
 export function useSettings(): [Settings, (patch: Partial<Settings>) => void] {

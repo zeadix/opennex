@@ -4,17 +4,18 @@ import { build } from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const dir = await mkdtemp(join(tmpdir(), "opennex-layout-"));
-const root = new URL("../", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../", import.meta.url));
 await build({
   stdin: {
-    contents: 'export * from "./src/dock/model"; export * from "./src/dock/mainLayout"; export * from "./src/workspaces"; export * from "./src/terminal/registry"; export { Actions, DockLocation } from "flexlayout-react";',
+    contents: 'export * from "./src/dock/model"; export * from "./src/dock/mainDock"; export * from "./src/workspaces"; export * from "./src/terminal/registry"; export { Actions, DockLocation } from "flexlayout-react";',
     resolveDir: root,
   },
   outfile: join(dir, "layout.mjs"), bundle: true, platform: "node", format: "esm",
 });
+globalThis.location = { hostname: "tauri.localhost" };
 const api = await import(pathToFileURL(join(dir, "layout.mjs")));
 await rm(dir, { recursive: true });
 const values = new Map();
@@ -28,6 +29,8 @@ function fixture() {
   const outer = api.mainModelFrom(undefined).toJson();
   outer.layout.children[0].weight = 31;
   outer.layout.children[1].weight = 69;
+  outer.layout.children[1].children.push({ type: "tab", id: "tab-ssh", component: "ssh" });
+  localStorage.setItem("opennex-main-layout", JSON.stringify(outer));
   const other = structuredClone(outer);
   other.layout.children[0].weight = 80;
   const one = api.newTermJson();
@@ -44,10 +47,11 @@ function fixture() {
 
 test("legacy layout migrates once; workspace persistence cannot replace global layout", () => {
   fixture();
-  const main = api.loadMainModel();
-  assert.equal(main.toJson().layout.children[0].weight, 31);
-  api.persistMainModel(main);
-  const saved = localStorage.getItem("opennex-main-layout");
+  const migrated = api.loadMainModel("zh");
+  assert.ok(api.isToolOpen(migrated, "ssh"));
+  // Restore once to normalize FlexLayout defaults before checking persistence.
+  const main = api.loadMainModel("zh");
+  const saved = localStorage.getItem("opennex-main-layout-v2");
   const workspaces = api.loadWorkspaces();
   assert.ok(workspaces.every(w => !("mainJson" in w)));
   api.persistWorkspaces(workspaces);
@@ -55,26 +59,31 @@ test("legacy layout migrates once; workspace persistence cannot replace global l
     const term = api.termModelFrom(workspace.termJson, api.nextSlot);
     const slots = api.collectModelTermSlots(term);
     console.log(JSON.stringify({ workspace: workspace.name, terminalSlots: slots,
-      globalNavWeight: api.loadMainModel().toJson().layout.children[0].weight,
+      terminalWeight: api.loadMainModel("zh").toJson().layout.children[0].weight,
       workspaceHasMainJson: "mainJson" in workspace }));
     assert.equal(slots.length, workspace.name === "A" ? 1 : 2);
-    assert.equal(localStorage.getItem("opennex-main-layout"), saved);
-    assert.deepEqual(api.loadMainModel().toJson(), main.toJson());
+    assert.equal(localStorage.getItem("opennex-main-layout-v2"), saved);
+    assert.deepEqual(api.loadMainModel("zh").toJson(), main.toJson());
   }
 });
 
 test("global layout wins over conflicting legacy snapshots on restart", () => {
-  const { other } = fixture();
-  api.persistMainModel(api.mainModelFrom(other));
-  assert.equal(api.loadMainModel().toJson().layout.children[0].weight, 80);
+  fixture();
+  const main = api.loadMainModel("zh");
+  api.closeToolPanel(main, "ssh");
+  api.openToolPanel(main, "history", "zh");
+  api.persistMainModel(main);
+  assert.deepEqual(api.openToolPanels(api.loadMainModel("zh")), ["history"]);
 });
 
-test("corrupt storage falls back to a usable layout", () => {
+test("corrupt storage falls back to legacy panels or a usable terminal", () => {
   fixture();
+  localStorage.setItem("opennex-main-layout-v2", "{");
+  assert.ok(api.isToolOpen(api.loadMainModel("zh"), "ssh"));
+  localStorage.setItem("opennex-main-layout-v2", "{");
   localStorage.setItem("opennex-main-layout", "{");
-  assert.equal(api.loadMainModel().toJson().layout.children[0].weight, 31);
   localStorage.setItem("opennex-workspaces", "{");
-  assert.ok(api.loadMainModel().getNodeById("nav"));
+  assert.ok(api.loadMainModel("zh").getNodeById("tab-term"));
 });
 
 test("legacy templates restore only terminal splits with fresh slots and paths", () => {

@@ -72,6 +72,8 @@ function draw(cols, rows) {
     t(6, `│${pad(" 推送", c1)}│${pad("\x1b[38;2;255;165;0m 未推送（按你要求）", c2)}│`);
     t(7, line("└", "┴", "┘"));
     t(9, "  ▀█▄▀█▄ █▀▀ █▀█ █▀█   中文与 English 混排 ✓ → ← ↑ ↓");
+    t(11, "W中W");
+    t(12, "\x1b[1mW中W\x1b[22m");
     t(10, "  ┃ 每个字符都落在自己的格子里,右边的边框不能参差。");
   }
   put(rows, `${R}\x1b[7m\x1b[48;2;40;44;52m\x1b[38;2;200;200;200m${pad("  normal  opencode" + " ".repeat(Math.max(0, cols - 30)) + "ctx 81%  ", cols)}`);
@@ -146,8 +148,20 @@ for (const dpr of DPRS) {
     const rr = right.getBoundingClientRect();
     const br = bottom.getBoundingClientRect();
     const c = document.createElement("canvas").getContext("2d");
-    const font = `13px ${getComputedStyle(document.documentElement).getPropertyValue("--mono").trim()}`;
-    c.font = font;
+    const {fontSize, fontFamily, fontWeight, fontWeightBold, lineHeight} = term.options;
+    const loaded = (family, weight) => [...document.fonts].some(f =>
+      f.family.replace(/["']/g, "") === family && Number(f.weight) === weight && f.status === "loaded");
+    // Chromium 将 14px 字体的 8.4 / 16.8 分别舍入到 8 / 17。用整数步进
+    // 验证字体本身的比例，再检查实际字号下两种字重的网格和右侧字符。
+    const gridAligned = [10, 11].every(row => {
+      const line = term.buffer.active.getLine(row);
+      return line.getCell(3).getChars() === "W" && !!line.getCell(3).isBold() === (row === 11)
+        && line.getCell(4).getChars() === "中" && line.getCell(4).getWidth() === 2
+        && line.getCell(6).getChars() === "W";
+    });
+    c.font = `${fontWeightBold} 100px ${fontFamily}`;
+    const boldAligned = Math.abs(c.measureText("中").width - 2 * c.measureText("W").width) < 0.5;
+    c.font = `${fontWeight} 100px ${fontFamily}`;
     const px = (canvas, x, y) => [...canvas.getContext("2d").getImageData(x, y, 1, 1).data];
     // 盒线连续性(文本层,设备像素):外框顶边中线上不应有一个背景色像素
     const text = layers.find((l) => l.classList.contains("xterm-text-layer"));
@@ -167,6 +181,9 @@ for (const dpr of DPRS) {
       if (!(at(xm - 1, y)[0] > 128 || at(xm, y)[0] > 128 || at(xm + 1, y)[0] > 128)) sideGaps++;
     }
     return {
+      typography: [fontSize, fontWeight, fontWeightBold, lineHeight].join("/"),
+      weightsLoaded: [300, 500].every(w => loaded("OpenNex CJK", w) && loaded("JetBrains Mono", w)),
+      boldAligned, gridAligned,
       dpr: devicePixelRatio,
       host: { l: hr.left, t: hr.top, w: hr.width, h: hr.height },
       screen: { l: sr.left, t: sr.top, w: sr.width, h: sr.height },
@@ -194,6 +211,8 @@ for (const dpr of DPRS) {
   const badLayer = g.layers.filter((l) => { const m = / (\d+)x(\d+)$/.exec(l); return !m || Math.abs(Number(m[1]) - g.screen.w * dpr) > 2 * dpr || Math.abs(Number(m[2]) - g.screen.h * dpr) > 2 * dpr; });
   check(`${tag} T4 各层像素缓冲 = CSS 尺寸 × DPR`, g.layers.length === 4 && badLayer.length === 0, badLayer.length ? `异常: ${badLayer.join("; ")}` : g.layers[0].split(" ")[1]);
   check(`${tag} T5 余量延伸区域尺寸正确`, near(g.right.w, leftW, 1) && near(g.right.h, g.host.h, 1) && near(g.bottom.h, leftH, 1) && near(g.bottom.w, g.host.w, 1) && near(g.right.x, g.screen.w, 1), `右 ${g.right.w.toFixed(1)}×${g.right.h.toFixed(1)},下 ${g.bottom.w.toFixed(1)}×${g.bottom.h.toFixed(1)}`);
+  check(`${tag} T6a 默认字体字号、字重和行高`, g.typography === "14/300/500/1.3" && g.weightsLoaded && g.boldAligned && g.gridAligned,
+    `${g.typography} loaded=${g.weightsLoaded} boldAligned=${g.boldAligned} grid=${g.gridAligned}`);
   check(`${tag} T6 内置 CJK 字体已加载且汉字恰为两格`, g.cjkLoaded && near(g.wCjk, g.wW * 2, 0.5), `"中"=${g.wCjk.toFixed(2)}px,"W"=${g.wW.toFixed(2)}px,loaded=${g.cjkLoaded}`);
   check(`${tag} T7 盒线像素级连续`, g.topGaps === 0 && g.sideGaps === 0, `顶边断点 ${g.topGaps},左边断点 ${g.sideGaps}`);
   const isFrameBg = (p) => p && near(p[0], 10, 2) && near(p[1], 10, 2) && near(p[2], 10, 2);

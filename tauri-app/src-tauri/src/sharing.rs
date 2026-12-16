@@ -23,7 +23,7 @@ struct Share {
 }
 impl Share {
     fn accepts(&self, key: &str, sid: Option<&str>) -> bool {
-        self.token == key && sid.map_or(true, |id| self.slots.iter().any(|s| s == id))
+        self.token == key && sid.is_none_or(|id| self.slots.iter().any(|s| s == id))
     }
 }
 static CURRENT: Mutex<Option<Share>> = Mutex::new(None);
@@ -100,7 +100,7 @@ pub fn remote_start(
     let token = new_key();
     if wan {
         tunnel::tunnel_start(app, token.clone())?;
-    } else if lan_ipv4().map_or(true, |ip| ip.starts_with("127.")) {
+    } else if lan_ipv4().is_none_or(|ip| ip.starts_with("127.")) {
         return Err("LAN unavailable".into());
     }
     *guard = Some(Share {

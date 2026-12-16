@@ -41,7 +41,7 @@ export function beginOverlayDrag(e: React.MouseEvent, apply: (x: number, y: numb
 import { invoke } from "./tauri";
 import { copyToClipboard, pasteFromClipboard } from "./clipboard";
 import { mixColors } from "../theme/themes";
-import { DEFAULT_TERM_FONT, preloadTermFallback } from "./fontStack";
+import { terminalFontOptions, preloadTermFonts } from "./fontStack";
 import {
   createEdgeFill,
   dropScrollbarAllowance,
@@ -297,8 +297,7 @@ function WorkspaceTerminalPane({
     if (!t) return;
     t.options.theme = readTerminalTheme();
     t.options.fontSize = fontSize;
-    t.options.fontFamily =
-      getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace";
+    t.options = terminalFontOptions();
     fitRef.current?.fitAndSync();
   }, [themeId, fontSize]);
 
@@ -309,8 +308,7 @@ function WorkspaceTerminalPane({
       const t = termRef.current;
       if (!t) return;
       t.options.theme = readTerminalTheme();
-      t.options.fontFamily =
-        getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace";
+      t.options = terminalFontOptions();
       // 字体族变化会改变字形宽度 → 重新 fit 并同步 PTY。
       fitRef.current?.fitAndSync();
     };
@@ -348,8 +346,8 @@ function WorkspaceTerminalPane({
   useEffect(() => {
     const term = new Terminal({
       fontSize: fontSize ?? 14,
-      lineHeight: 1.2,
-      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono") || DEFAULT_TERM_FONT,
+      lineHeight: 1.3,
+      ...terminalFontOptions(),
       cursorBlink: true,
       allowProposedApi: true,
       // 背景图片功能需要 xterm 背景可透明（无背景图时主题底色仍不透明）。
@@ -377,7 +375,7 @@ function WorkspaceTerminalPane({
     // 调试/测试入口:画布渲染器下 DOM 里不再有逐行节点,回归用例从这里读
     // 行列数、格尺寸和缓冲区文本(见 test/mouse-accuracy.mjs 等)。
     (hostRef.current as any)._opennexTerm = term;
-    preloadTermFallback();
+    const fontsReady = preloadTermFonts(fontSize);
     let ws: WebSocket | null = null;
     let disposed = false;
     // 以 xterm 实际行列数为准。所有尺寸变更（包括字体、DPR 和布局）
@@ -480,8 +478,7 @@ function WorkspaceTerminalPane({
       for (let i = 0; !disposed && !visible() && i < 100; i++) await pause(50);
       if (disposed) return;
       if (visible()) {
-        const primary = document.fonts?.load(`${term.options.fontSize}px ${term.options.fontFamily}`, "W");
-        if (primary) await Promise.race([primary.catch(() => []), pause(350)]);
+        await Promise.race([fontsReady, pause(350)]);
         if (disposed) return;
         let last = "";
         for (let i = 0; i < 6; i++) {

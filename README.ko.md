@@ -2,160 +2,74 @@
 
 # OpenNex
 
-OpenNex — **다중 창 스택형 AI 터미널 매니저** — 어떤 AI 코딩·에이전트 도구든 다중 실행·원격 조작 가능한 스마트 워크스테이션으로 바꿔줍니다.
+프로젝트별로 분할 창, 탭, SSH 세션을 관리하는 터미널입니다. 9개 언어를 지원합니다.
 
-![전체 화면](docs/screenshots/panorama.png)
+[다운로드](https://opennex.zeadix.com/en/download/) · [사용 가이드](https://opennex.zeadix.com/en/docs/) · [GitHub Releases](https://github.com/zeadix/opennex/releases)
 
-| | |
-|---|---|
-| **1000+** | 동시 실행 창 |
-| **20+** | UI 언어 |
-| **3** | 네이티브 플랫폼(Linux / Windows / macOS) |
+![OpenNex](https://opennex.zeadix.com/ss/en-workspace.webp)
 
-## 스크린샷
+- 기록과 즐겨찾기에서 명령을 검색하고 인수를 확인한 뒤 실행할 수 있습니다.
+- 선택한 터미널을 휴대폰에서 읽기 전용으로 보고 필요할 때 입력을 허용할 수 있습니다.
 
-**🤖 AI 어시스턴트 · 모델 설정**
-
-![](docs/screenshots/ai-config.png)
-
-모델 API와 컨텍스트 한도를 설정하면 AI 어시스턴트가 활성화됩니다.
-
-**🤖 AI 어시스턴트 · 대화형 터미널 제어**
-
-![](docs/screenshots/ai-chat-terminal.png)
-
-API를 설정하면 대화로 AI에게 터미널 명령 실행이나 문제 해결을 지시할 수 있습니다. 언제든 개입 가능.
-
-**🌐 원격 제어 도우미**
-
-![](docs/screenshots/remote-control.png)
-
-QR 코드를 스캔하거나 브라우저로 연결해 터미널을 원격 조작. 터미널에서 실행한 소프트웨어도 원격 제어 가능.
-
-**🔒 작업공간 잠금**
-
-![](docs/screenshots/workspace-lock.png)
-
-자리를 비울 때 원클릭 잠금, 돌아오면 빠르게 해제.
-
-**★ 명령 즐겨찾기**
-
-![](docs/screenshots/command-favorites.png)
-
-자주 쓰는 명령을 폴더로 모아 바로 호출.
-
-**↩ 명령 자동 완성**
-
-![](docs/screenshots/auto-complete.png)
-
-입력 시 자동 매칭: 시스템 명령 + 이 터미널의 기록.
-
-**◉ 활동 표시기**
-
-![](docs/screenshots/idle-busy-indicator.png)
-
-빨강 = 작업공간에 실행 중인 터미널 있음; 초록 = 모두 완료.
-
-## 주요 기능
-
-**✦ AI 자동 실행**
-AI가 터미널 작업을 스스로 계획·실행합니다. 언제든 개입·일시정지 가능.
-
-**🌐 WAN 원격 제어**
-LAN 밖에서도 휴대폰·태블릿·PC로 터미널 세션을 원격 조작.
-
-**▦ 유연한 창 레이아웃**
-창을 자유롭게 배치·스택. 레이아웃 저장·복원으로 AI 도구 다중 실행도 질서있게.
-
-**↩ 명령 기록**
-입력한 명령을 무제한 기록, 단축키 한 번으로 불러옵니다.
-
-**★ 즐겨찾기**
-자주 쓰는 명령을 한 번의 클릭으로.
-
-**◈ 테마**
-커스텀 테마로 나만의 터미널 외관을.
-
-**🔒 작업공간 암호화**
-마스터 비밀번호 잠금과 작업공간 암호화로 민감한 환경도 안전.
-
-**⇄ LAN 원격 제어**
-같은 LAN 내 휴대폰·태블릿·PC에서 세션을 원격 조작.
-
-**◉ 활동 감지**
-작업공간별 사용 상태를 실시간 표시.
-
-**⇅ SSH 호스트**
-SSH 호스트 관리 내장, 원격 서버 원클릭 접속.
-
-**⚡ 성능 모니터링**
-창과 시스템 리소스를 실시간 확인.
-
-**⟲ 작업공간 기억**
-상태 자동 저장, 재시작 시 이전 상태 복원.
-
-**🖥 시스템 정보**
-호스트 시스템 정보와 리소스를 실시간 표시.
-
-**⤺ 경로 복원**
-재시작 후 각 창의 작업 디렉터리를 자동 복원.
-
-**🌐 다국어**
-20+ UI 언어를 클릭 한 번으로 전환.
-
-## 지원 플랫폼
-
-| 플랫폼 | 최소 요구 사항 | 설치 |
-|------|---------|---------|
-| Windows | Windows 10+ | NSIS 설치 프로그램 / MSI |
-| macOS | macOS 12+ (Apple Silicon) | DMG |
-| Linux | Ubuntu 22.04+ (glibc 2.35+) | deb / AppImage |
-
-모든 설치 패키지는 [공식 사이트](https://opennex.zeadix.com) 또는 [GitHub Releases](https://github.com/zeadix/opennex/releases/latest)에서. 서명 검증된 원클릭 업데이트 내장.
+| Windows | macOS | Linux |
+| --- | --- | --- |
+| x64 · ARM64 | Apple Silicon | x64 · ARM64 |
+| EXE · MSI (x64) · ZIP (x64) | DMG | deb · AppImage |
 
 ## 개발 및 테스트
 
-```bash
-cd tauri-app
+[Python 3.9+](https://www.python.org/) · [Node.js 22.12+](https://nodejs.org/) · npm · [Rust stable](https://www.rust-lang.org/) · [Tauri 2](https://v2.tauri.app/start/prerequisites/)
 
-# 프런트엔드 의존성 설치(최초)
-npm install
+데스크톱 저장소 루트에서 실행합니다. 처음 실행할 때 누락된 의존성을 자동 설치합니다. 잠금 파일 변경 후 `python3 run.py setup` (Windows · `py -3 run.py setup`)을 실행하세요.
 
-# 개발 모드: vite 핫 리로드 + Rust 디버그 빌드(./dev.sh 가능)
-npm run tauri dev
+### 모든 플랫폼에서 실행
 
-# 프런트엔드 타입 체크 / 프로덕션 빌드
-npx tsc --noEmit
-npm run build
-
-# 패키징(현재 플랫폼)
-npm run tauri build
-```
-
-### CI/CD
-
-`v*.*.*` 형식의 태그를 push하면 GitHub Actions가 실행됩니다: 다중 플랫폼 패키징(NSIS+MSI / DMG / DEB+AppImage), minisign 서명 업데이트 패키지, 업데이트 피드 `tauri/latest.json`을 R2에 업로드, GitHub Release 발행 및 웹사이트 재빌드:
+Vite와 앱을 함께 시작하고 종료 시 서버를 닫습니다. 개발은 5183 포트, 브라우저 테스트는 5185 포트를 사용합니다.
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+# Linux / macOS
+python3 run.py dev
 ```
 
-## 프로젝트 구조
-
-```
-opennex/
-├── .github/workflows/
-│   ├── release.yml                # release: multi-platform build + signing + R2 + updater feed + GitHub Release
-│   └── rebuild-updater-feed.yml   # manual tool: rebuild the updater feed from R2 (fix without a release)
-├── assets/icon/                   # app icon source
-├── tauri-app/                     # Tauri client (the actively developed line)
-│   ├── src/                       # React + TypeScript frontend (xterm.js terminal)
-│   ├── src-tauri/                 # Tauri 2 Rust backend (PTY / history / AI proxy / updater)
-│   └── dev.sh                     # one-shot dev launcher (vite + cargo run)
-└── research/                      # research & audit notes
+```powershell
+# Windows
+py -3 run.py dev
 ```
 
-## License
+### 검사 및 테스트
 
-MIT
+| Linux / macOS | Windows | OpenNex |
+| --- | --- | --- |
+| `python3 run.py check` | `py -3 run.py check` | TypeScript · rustfmt · Clippy |
+| `python3 run.py test` | `py -3 run.py test` | Rust + Node.js |
+| `python3 run.py test ui` | `py -3 run.py test ui` | Playwright · Chromium + WebKit |
+| `python3 run.py test all` | `py -3 run.py test all` | Rust + Node.js + Playwright |
+
+## 로컬 빌드
+
+프런트엔드를 빌드하고 운영체제와 아키텍처에 맞는 형식을 선택합니다. 개별 형식도 지정할 수 있습니다. 로컬 빌드에는 서명된 업데이트가 포함되지 않습니다.
+
+| Linux / macOS | Windows | OpenNex |
+| --- | --- | --- |
+| `python3 run.py build` | `py -3 run.py build` | 실행 파일만 생성 |
+| `python3 run.py package` | `py -3 run.py package` | 설치 패키지 |
+
+Linux에서 librsvg 개발 패키지가 없으면 deb만 생성합니다. AppImage를 만들려면 의존성을 설치하세요.
+
+Ubuntu / Debian · `sudo apt install pkg-config librsvg2-dev`
+
+| OS | 설치 패키지 | CLI |
+| --- | --- | --- |
+| Linux | deb + AppImage | `python3 run.py package deb` · `python3 run.py package appimage` |
+| macOS | app + DMG | `python3 run.py package dmg` |
+| Windows x64 | MSI + NSIS | `py -3 run.py package msi` · `py -3 run.py package nsis` |
+| Windows ARM64 | NSIS | `py -3 run.py package nsis` |
+
+출력 폴더
+
+- `tauri-app/src-tauri/target/release/opennex-tauri` (Windows · `opennex-tauri.exe`)
+- `tauri-app/src-tauri/target/release/bundle/`
+
+서명된 정식 릴리스는 CI에서 처리합니다. [GitHub Actions](.github/workflows/release.yml) · [Tauri](tauri-app/src-tauri/tauri.conf.json)
+
+[React + TypeScript](tauri-app/src/) · [Rust](tauri-app/src-tauri/src/) · [MIT](LICENSE)

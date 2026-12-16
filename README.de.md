@@ -2,160 +2,74 @@
 
 # OpenNex
 
-OpenNex — **KI-Terminal-Manager mit gestapelten Multi-Fenstern** — macht jedes AI-Coding- oder Agent-Tool zu einer multi-instanzfähigen, fernsteuerbaren Smart-Workstation.
+OpenNex bündelt geteilte Terminalansichten, Tabs und SSH-Sitzungen nach Projekt. Die Oberfläche ist in 9 Sprachen verfügbar.
 
-![OpenNex Übersicht](docs/screenshots/panorama.png)
+[Download](https://opennex.zeadix.com/en/download/) · [Anleitung](https://opennex.zeadix.com/en/docs/) · [GitHub Releases](https://github.com/zeadix/opennex/releases)
 
-| | |
-|---|---|
-| **1000+** | gleichzeitig aktive Fenster |
-| **20+** | Oberflächensprachen |
-| **3** | native Plattformen (Linux / Windows / macOS) |
+![OpenNex](https://opennex.zeadix.com/ss/en-workspace.webp)
 
-## Screenshots
+- Durchsuche Verlauf und Favoriten und prüfe die Argumente vor der Ausführung.
+- Öffne ausgewählte Terminals auf dem Smartphone im Lesemodus und erlaube Eingaben bei Bedarf.
 
-**🤖 KI-Assistent · Modellkonfiguration**
+| Windows | macOS | Linux |
+| --- | --- | --- |
+| x64 · ARM64 | Apple Silicon | x64 · ARM64 |
+| EXE · MSI (x64) · ZIP (x64) | DMG | deb · AppImage |
 
-![](docs/screenshots/ai-config.png)
+## Entwicklung und Tests
 
-Modell-API und Kontextlimit konfigurieren, um den KI-Assistenten zu aktivieren.
+[Python 3.9+](https://www.python.org/) · [Node.js 22.12+](https://nodejs.org/) · npm · [Rust stable](https://www.rust-lang.org/) · [Tauri 2](https://v2.tauri.app/start/prerequisites/)
 
-**🤖 KI-Assistent · Terminalgsteuerte Konversation**
+Im Stammverzeichnis des Desktop-Repos ausführen. Fehlende Frontend-Abhängigkeiten werden beim ersten Start installiert. Nach Änderungen der Lockdatei `python3 run.py setup` (Windows · `py -3 run.py setup`) ausführen.
 
-![](docs/screenshots/ai-chat-terminal.png)
+### Start auf allen Plattformen
 
-Nach der API-Konfiguration genügt ein Dialog, damit die KI Befehle im Terminal ausführt oder Probleme untersucht — jederzeit eingreifbar.
-
-**🌐 Fernsteuerungs-Assistent**
-
-![](docs/screenshots/remote-control.png)
-
-Per QR-Code oder Browserverbindung das Terminal fernbedienen; auch im Terminal gestartete Programme sind fernsteuerbar.
-
-**🔒 Arbeitsbereich-Sperre**
-
-![](docs/screenshots/workspace-lock.png)
-
-Arbeitsbereich mit einem Klick sperren, schnell wieder entsperren.
-
-**★ Befehlsfavoriten**
-
-![](docs/screenshots/command-favorites.png)
-
-Häufig genutzte Befehle in Ordnern sammeln, griffbereit zum Aufruf.
-
-**↩ Befehls-Autovervollständigung**
-
-![](docs/screenshots/auto-complete.png)
-
-Passt sich beim Tippen an: Systembefehle plus der Verlauf dieses Terminals.
-
-**◉ Aktivitätsanzeige**
-
-![](docs/screenshots/idle-busy-indicator.png)
-
-Rot = mindestens ein Terminal des Arbeitsbereichs ist aktiv; Grün = alle fertig.
-
-## Funktionen
-
-**✦ KI-Ausführung**
-Die KI plant und führt Terminalaufgaben selbstständig aus — jederzeit unterbrech- und pausierbar.
-
-**🌐 Fernsteuerung über WAN**
-Terminal-Sitzungen von Handy, Tablet oder PC außerhalb des LANs übernehmen.
-
-**▦ Flexibles Fensterlayout**
-Fenster frei anordnen und stapeln; Layouts speichern & laden.
-
-**↩ Befehlsverlauf**
-Unbegrenzter Verlauf mit Ein-Klick-Aufruf — kein erneutes Tippen.
-
-**★ Favoriten**
-Häufig genutzte Befehle mit einem Klick griffbereit.
-
-**◈ Designs**
-Eigene Themes für den persönlichen Terminal-Look.
-
-**🔒 Arbeitsbereich-Verschlüsselung**
-Master-Passwort-Sperre und verschlüsselte Arbeitsbereiche.
-
-**⇄ Fernsteuerung im LAN**
-Terminal-Sitzungen von jedem Gerät im selben Netzwerk übernehmen.
-
-**◉ Aktivitätserkennung**
-Live-Status (aktiv/ausgelastet) je Arbeitsbereich.
-
-**⇅ SSH-Hosts**
-Integriertes SSH-Host-Management für direkten Zugriff.
-
-**⚡ Performance-Monitoring**
-Live-Ressourcenverbrauch von Fenstern und System.
-
-**⟲ Arbeitsbereich-Gedächtnis**
-Zustand wird automatisch gesichert und beim Neustart wiederhergestellt.
-
-**🖥 Systeminfo**
-Systeminformationen und Ressourcen in Echtzeit.
-
-**⤺ Pfad-Wiederherstellung**
-Arbeitsverzeichnisse werden nach dem Neustart automatisch wiederhergestellt.
-
-**🌐 Sprachen**
-20+ Oberflächensprachen mit Ein-Klick-Wechsel.
-
-## Plattformunterstützung
-
-| Plattform | Minimum | Installation |
-|------|---------|---------|
-| Windows | Windows 10+ | NSIS-Installer / MSI |
-| macOS | macOS 12+ (Apple Silicon) | DMG |
-| Linux | Ubuntu 22.04+ (glibc 2.35+) | deb / AppImage |
-
-Alle Installationspakete gibt es auf der [Website](https://opennex.zeadix.com) oder unter [GitHub Releases](https://github.com/zeadix/opennex/releases/latest); die App enthält signierte Ein-Klick-Updates.
-
-## Entwicklung & Testing
+Vite und App starten gemeinsam. Beim Beenden stoppt der eigene Server. Entwicklung nutzt Port 5183, Browsertests 5185.
 
 ```bash
-cd tauri-app
-
-# Frontend-Abhängigkeiten installieren (erstmalig)
-npm install
-
-# Dev-Modus: vite Hot Reload + Rust-Debug-Build (oder ./dev.sh)
-npm run tauri dev
-
-# Frontend-Typecheck / Produktions-Build
-npx tsc --noEmit
-npm run build
-
-# Paket erstellen (aktuelle Plattform)
-npm run tauri build
+# Linux / macOS
+python3 run.py dev
 ```
 
-### CI/CD
-
-Ein Push eines `v*.*.*`-Tags löst GitHub Actions aus: Multi-Plattform-Builds (NSIS+MSI / DMG / DEB+AppImage), minisign-signierte Update-Pakete, Updater-Feed `tauri/latest.json` auf R2, ein GitHub Release und ein Website-Rebuild:
-
-```bash
-git tag v0.2.0
-git push origin v0.2.0
+```powershell
+# Windows
+py -3 run.py dev
 ```
 
-## Projektstruktur
+### Prüfungen und Tests
 
-```
-opennex/
-├── .github/workflows/
-│   ├── release.yml                # release: multi-platform build + signing + R2 + updater feed + GitHub Release
-│   └── rebuild-updater-feed.yml   # manual tool: rebuild the updater feed from R2 (fix without a release)
-├── assets/icon/                   # app icon source
-├── tauri-app/                     # Tauri client (the actively developed line)
-│   ├── src/                       # React + TypeScript frontend (xterm.js terminal)
-│   ├── src-tauri/                 # Tauri 2 Rust backend (PTY / history / AI proxy / updater)
-│   └── dev.sh                     # one-shot dev launcher (vite + cargo run)
-└── research/                      # research & audit notes
-```
+| Linux / macOS | Windows | OpenNex |
+| --- | --- | --- |
+| `python3 run.py check` | `py -3 run.py check` | TypeScript · rustfmt · Clippy |
+| `python3 run.py test` | `py -3 run.py test` | Rust + Node.js |
+| `python3 run.py test ui` | `py -3 run.py test ui` | Playwright · Chromium + WebKit |
+| `python3 run.py test all` | `py -3 run.py test all` | Rust + Node.js + Playwright |
 
-## License
+## Lokale Builds
 
-MIT
+Der Build erstellt das Frontend und wählt die Formate anhand von System und Architektur. Ein einzelnes Format ist optional. Lokale Builds enthalten keine signierten Updates.
+
+| Linux / macOS | Windows | OpenNex |
+| --- | --- | --- |
+| `python3 run.py build` | `py -3 run.py build` | Nur Programmdatei |
+| `python3 run.py package` | `py -3 run.py package` | Installationspakete |
+
+Ohne das librsvg-Entwicklungspaket wird unter Linux nur ein deb erstellt. Für AppImage die Abhängigkeit installieren.
+
+Ubuntu / Debian · `sudo apt install pkg-config librsvg2-dev`
+
+| OS | Installationspakete | CLI |
+| --- | --- | --- |
+| Linux | deb + AppImage | `python3 run.py package deb` · `python3 run.py package appimage` |
+| macOS | app + DMG | `python3 run.py package dmg` |
+| Windows x64 | MSI + NSIS | `py -3 run.py package msi` · `py -3 run.py package nsis` |
+| Windows ARM64 | NSIS | `py -3 run.py package nsis` |
+
+Ausgabeordner
+
+- `tauri-app/src-tauri/target/release/opennex-tauri` (Windows · `opennex-tauri.exe`)
+- `tauri-app/src-tauri/target/release/bundle/`
+
+Die CI erstellt signierte Releases. [GitHub Actions](.github/workflows/release.yml) · [Tauri](tauri-app/src-tauri/tauri.conf.json)
+
+[React + TypeScript](tauri-app/src/) · [Rust](tauri-app/src-tauri/src/) · [MIT](LICENSE)

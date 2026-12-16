@@ -4,11 +4,11 @@ import { build } from "esbuild";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const dir = await mkdtemp(join(tmpdir(), "opennex-quick-"));
 await build({
-  stdin: { contents: 'export { default as QuickSettings } from "./src/pages/QuickSettingsPage"; export * from "./src/settings"; export * from "./src/dock/model";', resolveDir: new URL("../", import.meta.url).pathname },
+  stdin: { contents: 'export { default as QuickSettings } from "./src/pages/QuickSettingsPage"; export * from "./src/settings"; export * from "./src/dock/model";', resolveDir: fileURLToPath(new URL("../", import.meta.url)) },
   outfile: join(dir, "quick.mjs"), bundle: true, platform: "node", format: "esm",
 });
 const api = await import(pathToFileURL(join(dir, "quick.mjs")));
@@ -28,9 +28,9 @@ test("quick settings toggles the existing persisted fields without resetting oth
   assert.equal(toggles.length, 3);
   for (const input of toggles) input.props.onChange({ target: { checked: !input.props.checked } });
   const saved = api.loadSettings();
-  assert.equal(saved.autoMatch, false);
-  assert.equal(saved.copyOnSelect, false);
-  assert.equal(saved.followCursor, true);
+  assert.equal(saved.autoMatch, !api.defaultSettings.autoMatch);
+  assert.equal(saved.copyOnSelect, !api.defaultSettings.copyOnSelect);
+  assert.equal(saved.followCursor, !api.defaultSettings.followCursor);
   assert.equal(saved.historyCap, 2000);
   assert.equal(saved.fontSize, 18);
 });
@@ -46,4 +46,22 @@ test("general settings no longer duplicates the three quick toggles", async () =
   const source = await readFile(new URL("../src/pages/SettingsPage.tsx", import.meta.url), "utf8");
   for (const key of ["autoMatch", "copyOnSelect", "followCursor"]) assert.ok(!source.includes(`checked={settings.${key}}`));
   assert.ok(source.includes("settings.historyCap"));
+});
+
+test("only the old built-in 13px default migrates, and only once", () => {
+  let stored;
+  globalThis.localStorage = {
+    getItem: () => stored,
+    setItem: (_, value) => { stored = value; },
+  };
+  assert.equal(api.loadSettings().fontSize, 14);
+  stored = JSON.stringify({ termFont: "Consolas", fontSize: 13 });
+  assert.equal(api.loadSettings().fontSize, 13);
+  stored = JSON.stringify({ termFont: "", fontSize: 16 });
+  assert.equal(api.loadSettings().fontSize, 16);
+  stored = JSON.stringify({ termFont: "", fontSize: 13 });
+  const migrated = api.loadSettings();
+  assert.equal(migrated.fontSize, 14);
+  api.saveSettings({ ...migrated, fontSize: 13 });
+  assert.equal(api.loadSettings().fontSize, 13);
 });

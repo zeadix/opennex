@@ -2,160 +2,74 @@
 
 # OpenNex
 
-OpenNex 是一款**多窗口堆叠式 AI 终端管理器**——将任何 AI Coding 或 Agent 工具变为可多开、可远程操控的智能工作平台。
+跨平台终端工作台。按项目组织分屏、标签和 SSH 会话，支持 9 种界面语言。
 
-![软件全景](docs/screenshots/panorama.png)
+[下载](https://opennex.zeadix.com/zh/download/) · [使用指南](https://opennex.zeadix.com/zh/docs/) · [GitHub Releases](https://github.com/zeadix/opennex/releases)
 
-| | |
-|---|---|
-| **1000+** | 活动窗口并行运行 |
-| **20+** | 界面语言 |
-| **3** | 原生平台（Linux / Windows / macOS） |
+![OpenNex](https://opennex.zeadix.com/ss/zh-workspace.webp)
 
-## 核心特性
+- 在指令面板搜索历史和收藏，检查参数后再执行。
+- 可在手机上只读查看选中的终端，需要输入时再授权。
 
-**✦ AI 自动执行**
-AI 自主规划并执行终端任务，全程可介入、可暂停。
-
-**🌐 广域网远程控制**
-突破局域网限制，手机、平板、电脑均可随时随地远程接管终端会话。
-
-**▦ 灵活窗口布局**
-自由排布、堆叠终端窗口，布局可保存与加载，AI 工具多开井然有序。
-
-**↩ 指令记忆**
-无限记录输入过的每条指令，快捷键一键召回，告别重复输入。
-
-**★ 收藏系统**
-常用指令一键收藏，高频命令随时调用。
-
-**◈ 主题配置**
-自定义主题美化，打造专属终端外观。
-
-**🔒 工作区加密**
-主密码锁屏与工作区加密，敏感环境安心使用。
-
-**⇄ 局域网远程控制**
-同一局域网内，手机、平板、电脑均可远程接管终端会话，工作现场随处可达。
-
-**◉ 工作区闲忙检测**
-实时监测各工作区运行状态，忙闲一目了然。
-
-**⇅ SSH 主机连接**
-内置 SSH 主机管理，远程服务器一键直达。
-
-**⚡ 性能监控**
-实时掌握窗口与系统资源占用，运行状态尽在掌握。
-
-**⟲ 工作区记忆**
-工作区状态自动保存，重开即恢复上次现场。
-
-**🖥 系统信息监控**
-实时查看主机系统信息与资源占用状态。
-
-**⤺ 路径复原**
-重启后自动恢复各窗口工作路径，无缝续接任务。
-
-**🌐 多语言**
-内置 20+ 国际化语言，一键切换。
-
-## 界面一览
-
-**🤖 AI 助手 · 模型配置**
-
-配置模型 API 与上下文限额，即可启用 AI 助手。
-
-![AI 助手 · 模型配置](docs/screenshots/ai-config.png)
-
-**🤖 AI 助手 · 对话式控制终端**
-
-配置好模型 API 后，可以直接用对话让 AI 在终端中执行指令或排查问题，全程可介入。
-
-![AI 助手 · 对话式控制终端](docs/screenshots/ai-chat-terminal.png)
-
-**🌐 远程控制助手**
-
-手机扫码或浏览器连接即可远程操作终端；通过终端启动的软件同样可以被远程使用。
-
-![远程控制助手](docs/screenshots/remote-control.png)
-
-**🔒 工作区锁定**
-
-临时离开时一键锁定工作区，回来快捷解锁，不怕被他人误操作。
-
-![工作区锁定](docs/screenshots/workspace-lock.png)
-
-**★ 指令收藏夹**
-
-把常用指令收藏进文件夹，随手调用。
-
-![指令收藏夹](docs/screenshots/command-favorites.png)
-
-**↩ 指令自动补全**
-
-输入时自动匹配补全：系统指令 + 当前终端输入过的历史指令。
-
-![指令自动补全](docs/screenshots/auto-complete.png)
-
-**◉ 工作区闲忙指示器**
-
-红色 = 该工作区中还有终端处于活跃状态；绿色 = 所有终端都已空闲，任务执行完毕。
-
-![工作区闲忙指示器](docs/screenshots/idle-busy-indicator.png)
-
-## 多平台支持
-
-| 平台 | 最低要求 | 安装方式 |
-|------|---------|---------|
-| Windows | Windows 10+ | NSIS 安装包 / MSI |
-| macOS | macOS 12+ (Apple Silicon) | DMG |
-| Linux | Ubuntu 22.04+ (glibc 2.35+) | deb / AppImage |
-
-全部安装包在 [官网](https://opennex.zeadix.com) 或 [GitHub Releases](https://github.com/zeadix/opennex/releases/latest) 下载；应用内置签名校验的一键更新。
+| Windows | macOS | Linux |
+| --- | --- | --- |
+| x64 · ARM64 | Apple Silicon | x64 · ARM64 |
+| EXE · MSI (x64) · ZIP (x64) | DMG | deb · AppImage |
 
 ## 开发与测试
 
-```bash
-cd tauri-app
+[Python 3.9+](https://www.python.org/) · [Node.js 22.12+](https://nodejs.org/) · npm · [Rust stable](https://www.rust-lang.org/) · [Tauri 2](https://v2.tauri.app/start/prerequisites/)
 
-# 安装前端依赖（首次）
-npm install
+在客户端仓库根目录运行。首次启动自动安装缺失的前端依赖，锁文件变更后运行 `python3 run.py setup` (Windows · `py -3 run.py setup`)。
 
-# 开发模式：vite 热重载 + Rust 调试构建（也可直接 ./dev.sh）
-npm run tauri dev
+### 跨平台启动
 
-# 前端类型检查 / 生产构建
-npx tsc --noEmit
-npm run build
-
-# 打包（当前平台）
-npm run tauri build
-```
-
-### CI/CD 自动发布
-
-推送 `v*.*.*` 格式的 tag 即可触发 GitHub Actions：多平台打包（NSIS+MSI / DMG / DEB+AppImage）、minisign 签名更新包、生成更新源 `tauri/latest.json` 并上传 R2，同时发布 GitHub Release 并触发官网重建：
+自动启动 Vite 和桌面端，退出后回收本次启动的服务。开发端口为 5183，浏览器测试使用 5185。
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+# Linux / macOS
+python3 run.py dev
 ```
 
-## 项目结构
-
-```
-opennex/
-├── .github/workflows/
-│   ├── release.yml                # 发版：多平台打包 + 签名 + R2 + 更新源 + Release
-│   └── rebuild-updater-feed.yml   # 手动工具：从 R2 重组更新源（免发版修复）
-├── assets/icon/                   # 应用图标源图
-├── tauri-app/                     # Tauri 客户端（唯一迭代线）
-│   ├── src/                       # React + TypeScript 前端（xterm.js 终端）
-│   ├── src-tauri/                 # Tauri 2 Rust 后端（PTY/历史/AI 代理/更新器）
-│   └── dev.sh                     # 一键开发启动（vite + cargo run）
-└── research/                      # 技术调研与审计记录
+```powershell
+# Windows
+py -3 run.py dev
 ```
 
-## License
+### 检查与测试
 
-MIT
+| Linux / macOS | Windows | OpenNex |
+| --- | --- | --- |
+| `python3 run.py check` | `py -3 run.py check` | TypeScript · rustfmt · Clippy |
+| `python3 run.py test` | `py -3 run.py test` | Rust + Node.js |
+| `python3 run.py test ui` | `py -3 run.py test ui` | Playwright · Chromium + WebKit |
+| `python3 run.py test all` | `py -3 run.py test all` | Rust + Node.js + Playwright |
+
+## 本地打包
+
+打包前自动构建前端，按本机系统和架构选择格式。可指定单个格式。本地构建不生成签名更新包。
+
+| Linux / macOS | Windows | OpenNex |
+| --- | --- | --- |
+| `python3 run.py build` | `py -3 run.py build` | 仅生成可执行文件 |
+| `python3 run.py package` | `py -3 run.py package` | 安装包 |
+
+Linux 缺少 librsvg 开发包时，默认只生成 deb。要构建 AppImage，先安装依赖。
+
+Ubuntu / Debian · `sudo apt install pkg-config librsvg2-dev`
+
+| OS | 安装包 | CLI |
+| --- | --- | --- |
+| Linux | deb + AppImage | `python3 run.py package deb` · `python3 run.py package appimage` |
+| macOS | app + DMG | `python3 run.py package dmg` |
+| Windows x64 | MSI + NSIS | `py -3 run.py package msi` · `py -3 run.py package nsis` |
+| Windows ARM64 | NSIS | `py -3 run.py package nsis` |
+
+输出目录
+
+- `tauri-app/src-tauri/target/release/opennex-tauri` (Windows · `opennex-tauri.exe`)
+- `tauri-app/src-tauri/target/release/bundle/`
+
+正式签名发布由 CI 处理。 [GitHub Actions](.github/workflows/release.yml) · [Tauri](tauri-app/src-tauri/tauri.conf.json)
+
+[React + TypeScript](tauri-app/src/) · [Rust](tauri-app/src-tauri/src/) · [MIT](LICENSE)

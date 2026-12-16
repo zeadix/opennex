@@ -364,7 +364,7 @@ export const DEFAULT_FONT_PACK: ThemeFonts = {
   uiFont: "",
   uiFontSize: 13,
   termFont: "",
-  termFontSize: 13,
+  termFontSize: 14,
 };
 
 export function getTheme(id: string): Theme {

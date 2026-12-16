@@ -85,7 +85,7 @@ export function tuneCellWidth(term: Terminal, canvas: boolean): void {
   try {
     measureCtx ??= document.createElement("canvas").getContext("2d");
     if (measureCtx) {
-      measureCtx.font = `${term.options.fontSize}px ${term.options.fontFamily}`;
+      measureCtx.font = `${term.options.fontWeight} ${term.options.fontSize}px ${term.options.fontFamily}`;
       dev = measureCtx.measureText("W").width * (window.devicePixelRatio || 1);
     }
   } catch {

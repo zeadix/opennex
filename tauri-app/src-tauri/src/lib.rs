@@ -7,6 +7,7 @@
 
 mod activity;
 mod command_result;
+mod history_input;
 mod platform;
 mod resources;
 
@@ -577,9 +578,7 @@ impl HistoryStore {
         };
         let before = hist.entries.len();
         hist.entries.retain(|e| e.id != id);
-        let changed = hist.entries.len() != before;
-
-        changed
+        hist.entries.len() != before
     }
 
     /// 全局容量:设置默认值并应用到全部现有终端(容量是全局设置,
@@ -611,56 +610,6 @@ impl HistoryStore {
 static HISTORY: OnceLock<Mutex<HistoryStore>> = OnceLock::new();
 fn history() -> &'static Mutex<HistoryStore> {
     HISTORY.get_or_init(|| Mutex::new(HistoryStore::default()))
-}
-
-#[derive(Default)]
-struct LineBuf {
-    skip: bool,
-    bytes: Vec<u8>,
-}
-impl LineBuf {
-    /// 备用屏幕期间丢弃累积(那期间的回车不是 shell 指令)
-    fn clear(&mut self) {
-        self.skip = false;
-        self.bytes.clear();
-    }
-    /// Feed raw input bytes; returns completed lines (utf8-lossy, trimmed).
-    fn feed(&mut self, input: &[u8]) -> Vec<String> {
-        let mut lines = Vec::new();
-        for &b in input {
-            if self.skip {
-                if matches!(b, b'\r' | b'\n' | 0x03 | 0x15) {
-                    self.clear();
-                }
-                continue;
-            }
-            match b {
-                b'\r' | b'\n' => {
-                    if !self.bytes.is_empty() {
-                        let line = String::from_utf8_lossy(&self.bytes).trim_end().to_string();
-                        self.bytes.clear();
-                        if !line.is_empty() {
-                            lines.push(line);
-                        }
-                    }
-                }
-                0x7f | 0x08 => while self.bytes.pop().is_some_and(|b| b & 0xc0 == 0x80) {},
-                0x03 | 0x04 | 0x15 => self.clear(),
-                // 无法重建光标编辑、粘贴定界或超长行时，跳过整行，避免只记下凭据后缀。
-                0x1b | 0x09 => {
-                    self.clear();
-                    self.skip = true;
-                }
-                _ if self.bytes.len() >= 16384 => {
-                    self.clear();
-                    self.skip = true;
-                }
-                b if b < 0x20 => {}
-                _ => self.bytes.push(b),
-            }
-        }
-        lines
-    }
 }
 
 fn record_line(session_id: &str, line: String, capture: &command_result::Capture) {
@@ -779,8 +728,10 @@ fn spawn_pty(
             flags.clone(),
             exit_status.clone(),
             reader,
-            s.bcast.clone(),
-            scrollback,
+            PtyOutput {
+                bcast: s.bcast.clone(),
+                scrollback,
+            },
             s.kill.clone(),
             s.last_activity_ms.clone(),
             Some((&s.id, &capture, marker)),
@@ -996,6 +947,11 @@ fn private_prompt(bytes: &[u8]) -> bool {
         .any(|key| text.contains(key))
 }
 
+struct PtyOutput {
+    bcast: tokio::sync::broadcast::Sender<Vec<u8>>,
+    scrollback: Arc<Mutex<Vec<u8>>>,
+}
+
 /// Blocking PTY -> broadcast pump, run once per session on a worker
 /// thread. Every chunk appends to the scrollback tail and fans out to
 /// all currently-attached WebSockets.
@@ -1003,8 +959,7 @@ fn pump_reader(
     flags: Arc<PtyFlags>,
     exit_status: Arc<Mutex<Option<String>>>,
     mut reader: Box<dyn std::io::Read + Send>,
-    bcast: tokio::sync::broadcast::Sender<Vec<u8>>,
-    scrollback: Arc<Mutex<Vec<u8>>>,
+    PtyOutput { bcast, scrollback }: PtyOutput,
     kill: Arc<Mutex<bool>>,
     activity: Arc<AtomicU64>,
     mut completion: Option<(&str, &command_result::Capture, command_result::Marker)>,
@@ -1092,8 +1047,10 @@ mod startup_activity_tests {
             Arc::new(PtyFlags::new()),
             exit_status.clone(),
             Box::new(std::io::Cursor::new(prompt.to_vec())),
-            sender,
-            scrollback.clone(),
+            super::PtyOutput {
+                bcast: sender,
+                scrollback: scrollback.clone(),
+            },
             Arc::new(Mutex::new(false)),
             activity.clone(),
             None,
@@ -1659,6 +1616,7 @@ fn get_history(session_id: String) -> Vec<serde_json::Value> {
         .unwrap()
         .get(&session_id)
         .iter()
+        .filter(|e| e.used_at != 0 || !history_input::legacy_artifact(&e.cmd))
         .map(|e| json!({ "id": e.id, "cmd": e.cmd, "hits": e.hits, "usedAt": e.used_at }))
         .collect()
 }
