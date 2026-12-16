@@ -443,14 +443,27 @@ mod tests {
                 done();
             }
             if prog == "/bin/bash" {
-                submit("bind 'set enable-bracketed-paste on'");
-                done();
-                submit("\x1b[200~echo 中文\x1b[201~");
-                done();
-                assert_eq!(history().lock().unwrap().get(&id)[0].cmd, "echo 中文");
-                submit("\x1b[200~false\x1b[201~");
-                done();
-                assert_eq!(history().lock().unwrap().get(&id)[0].cmd, "echo 中文");
+                // xterm sends delimiters only after the shell enables mode 2004.
+                // The Bash shipped with macOS uses an older Readline without it.
+                let bracketed = s
+                    .scrollback
+                    .lock()
+                    .unwrap()
+                    .windows(8)
+                    .any(|w| w == b"\x1b[?2004h");
+                for command in ["echo 中文", "false"] {
+                    if bracketed {
+                        submit(&format!("\x1b[200~{command}\x1b[201~"));
+                    } else {
+                        submit(command);
+                    }
+                    done();
+                    let latest = history().lock().unwrap().get(&id)[0].cmd.clone();
+                    assert_eq!(
+                        latest, "echo 中文",
+                        "bracketed={bracketed}, command={command}"
+                    );
+                }
             }
             let store = history().lock().unwrap();
             let row = store.get(&id).iter().find(|row| row.cmd == "pwd").unwrap();
