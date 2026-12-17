@@ -79,7 +79,7 @@ def tests(suite):
         run("node", "--test", *["tests/" + name for name in files])
     if suite in ("ui", "all"):
         run("node", "node_modules/playwright/cli.js", "install", "chromium", "webkit")
-        cases = ["workbench", "tool-panels", "history-palette", "remote-flow"]
+        cases = ["workbench", "tool-panels", "history-palette", "terminal-links", "terminal-drop", "terminal-copy", "remote-flow"]
         if SYSTEM == "Linux":
             cases.append("terminal-wrap")
         with vite(5185):

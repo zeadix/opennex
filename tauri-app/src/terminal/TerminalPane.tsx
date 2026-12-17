@@ -6,6 +6,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
 import { FiCopy, FiClipboard } from "react-icons/fi";
+import { droppedText, terminalDrops } from "./fileDrop";
+import { attachTerminalLinks } from "./links";
 import { ReadlineRedraw } from "./readline";
 import SearchBar from "./SearchBar";
 import { loadShortcuts, matchesBinding } from "../shortcuts/shortcuts";
@@ -17,6 +19,7 @@ import {
   cursorRefreshers,
   focusedSlot,
   inputState,
+  insertCommand,
   registerSocket,
   sockets,
   unregisterSocket,
@@ -372,6 +375,16 @@ function WorkspaceTerminalPane({
     // 此时改变留白或行高会让 Shell 用旧宽度输出、再按新宽度重画同一行。
     const host = hostRef.current!;
     term.open(host);
+    // Only visible text can supply a destination, never a hidden OSC 8 URI.
+    term.parser.registerOscHandler(8, () => true);
+    let lastFgName = "";
+    const remote = (name: string) => /(?:^|[\\/])(ssh|wsl)(?:\.exe)?$/i.test(name);
+    const detachLinks = attachTerminalLinks(term, sessionId,
+      () => !remote(command?.[0] ?? shell ?? "") && !remote(lastFgName),
+      () => window.dispatchEvent(new CustomEvent("opennex-toast", {
+        detail: { text: Tref.current.uLinkFailed, ms: 3000 },
+      })),
+    );
     // 调试/测试入口:画布渲染器下 DOM 里不再有逐行节点,回归用例从这里读
     // 行列数、格尺寸和缓冲区文本(见 test/mouse-accuracy.mjs 等)。
     (hostRef.current as any)._opennexTerm = term;
@@ -580,6 +593,7 @@ function WorkspaceTerminalPane({
       let buf = "";
       let lineKnown = true;
       let lastKeyAt = 0;    // 最近一次按键(任意)
+      let submittedAt = 0;
       let lastResetAt = 0;  // 最近一次「行被清空」(回车 / Ctrl+C)
 
       // ── 前台状态(后端权威)──────────────────────────────────────────
@@ -599,7 +613,6 @@ function WorkspaceTerminalPane({
         return !lineKnown || buf.length ? "append" : "ready";
       });
       let wasAtPrompt = false;
-      let lastFgName = "";
       let fgNameSynced = false;
       const applyPtyState = (next: { alt?: unknown; fgShell?: unknown; fgName?: unknown }) => {
         pty.known = true;
@@ -733,6 +746,7 @@ function WorkspaceTerminalPane({
         lastKeyAt = Date.now();
         for (const ch of data) {
           if (ch === "\r") {
+            submittedAt = lastKeyAt;
             buf = "";
             lineKnown = true;
             lastResetAt = lastKeyAt;
@@ -816,6 +830,27 @@ function WorkspaceTerminalPane({
       // （组合由 compositionend 一次性提交），终端快捷键与补全面板也不
       // 会劫持输入法的候选导航（方向键/空格/回车）。
       let composing = 0;
+      terminalDrops.set(host, paths => {
+        const t = Tref.current;
+        const warn = (text: string) => window.dispatchEvent(new CustomEvent("opennex-toast", {
+          detail: { text, ms: 2800 },
+        }));
+        if (disposed || host.closest("[data-workspace-locked]") ||
+            ws?.readyState !== WebSocket.OPEN || sockets.get(sessionId) !== ws) return warn(t.hpOffline);
+        if (broadcastEnabled.value) return warn(t.hpBroadcast);
+        const program = start.shell || command?.[0]?.split(/[\\/]/).pop() || "";
+        // Allow a foreground-state frame to arrive after submitting a command.
+        if (Date.now() - submittedAt < 150 || composing || !isShellCommand(program) || /^ssh(?:\.exe)?$/i.test(program) ||
+            /^ssh(?:\.exe)?$/i.test(lastFgName) || inputState.get(sessionId)?.() === "busy") {
+          return warn(t.uDropPrompt);
+        }
+        const text = droppedText(paths, program, lineKnown ? buf : "");
+        if (!text) return warn(t.uDropInvalid);
+        term.focus();
+        focusedSlot.value = sessionId;
+        const result = insertCommand(sessionId, text, "append");
+        if (result !== "ok") warn(result === "unavailable" ? t.hpOffline : t.uDropPrompt);
+      });
       const compHost = hostRef.current;
       const compStart = () => {
         composing++;
@@ -1246,6 +1281,8 @@ function WorkspaceTerminalPane({
       search.dispose();
       redraw?.flush();
       gridChange.dispose();
+      terminalDrops.delete(host);
+      detachLinks();
       term.dispose();
       termRef.current = null;
       delete (host as any)._opennexTerm;

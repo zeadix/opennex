@@ -10,6 +10,7 @@ mod command_result;
 mod history_input;
 mod platform;
 mod resources;
+mod terminal_link;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
@@ -285,13 +286,15 @@ impl AltScreenScanner {
 /// (tab close) ends it. `master` is kept for resizes; `kill` breaks the
 /// blocking read loop on shutdown.
 struct PtySession {
+    // Actual startup profile, before hooks. Never replay foreground commands.
+    launch: Vec<String>,
+    start_dir: std::path::PathBuf,
+    last_cwd: Mutex<Option<String>>,
     /// Immutable owner: reattaching must never move a session between workspaces.
     workspace_id: u64,
     /// 本终端的稳定 id —— 历史指令按它键控(输出泵在锁外用它记录)。
     id: String,
-    /// 子进程退出码(waiter 线程写入;pump 持有同一 Arc 读取,
-    /// 本字段本体在结构体上无读——消除 dead_code 误报)
-    #[allow(dead_code)]
+    /// 子进程结束后不再用可能被系统复用的 PID 查询工作目录。
     exit_status: Arc<Mutex<Option<String>>>,
     /// 前台状态(见 [`PtyState`]):输出泵写备用屏幕标志,前台轮询写
     /// shell 是否在前台;输入路径无锁读,变化时推给已连接的前端。
@@ -572,6 +575,21 @@ impl HistoryStore {
             .unwrap_or(&[])
     }
 
+    fn copy_session(&mut self, source: &str, target: &str) -> bool {
+        if source == target || self.sessions.contains_key(target) {
+            return false;
+        }
+        if let Some(mut snapshot) = self.sessions.get(source).cloned() {
+            for entry in &mut snapshot.entries {
+                self.next_id += 1;
+                entry.id = self.next_id;
+            }
+            self.sessions.insert(target.to_owned(), snapshot);
+            persist_history_snapshot();
+        }
+        true
+    }
+
     fn delete(&mut self, session_id: &str, id: u64) -> bool {
         let Some(hist) = self.sessions.get_mut(session_id) else {
             return false;
@@ -669,7 +687,7 @@ fn spawn_pty(
         Some(dir) if std::path::Path::new(dir).is_dir() => std::path::PathBuf::from(dir),
         _ => home,
     };
-    cmd.cwd(start_dir);
+    cmd.cwd(&start_dir);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     // 从 Dock / 启动器启动时环境里没有 LANG:给终端补一个 UTF-8 区域设置,
@@ -700,6 +718,9 @@ fn spawn_pty(
         session_id.clone(),
         display_name,
         PtySession {
+            launch: std::iter::once(program.to_owned()).chain(args).collect(),
+            start_dir,
+            last_cwd: Mutex::new(None),
             workspace_id,
             id: session_id.clone(),
             exit_status: exit_status.clone(),
@@ -1511,6 +1532,87 @@ fn close_session(state: tauri::State<AppState>, session_id: String) -> Result<()
     Ok(())
 }
 
+impl PtySession {
+    fn live_cwd(&self) -> Option<String> {
+        if self.exit_status.lock().unwrap().is_some() {
+            return None;
+        }
+        let dir = platform::process_cwd(self.pid)?;
+        if !std::path::Path::new(&dir).is_dir() {
+            return None;
+        }
+        *self.last_cwd.lock().unwrap() = Some(dir.clone());
+        Some(dir)
+    }
+
+    fn remembered_cwd(&self) -> Option<String> {
+        let last = self.last_cwd.lock().unwrap().clone();
+        last.filter(|dir| std::path::Path::new(dir).is_dir())
+            .or_else(|| {
+                self.start_dir
+                    .is_dir()
+                    .then(|| self.start_dir.to_string_lossy().into_owned())
+            })
+    }
+}
+
+// Snapshot history before the new tab mounts. The source may still be waiting
+// for its first layout, or the shell may have exited while the tab remains.
+fn prepare_terminal_copy(
+    sessions: &SessionMap,
+    source: &str,
+    target: &str,
+    workspace_id: u64,
+) -> Result<serde_json::Value, String> {
+    let session = sessions.get(source);
+    if session
+        .as_ref()
+        .is_some_and(|s| s.workspace_id != workspace_id)
+    {
+        return Err("workspace mismatch".into());
+    }
+    let live = session.as_ref().and_then(|s| s.live_cwd());
+    let fallback = live.is_none();
+    let cwd = live.or_else(|| session.as_ref().and_then(|s| s.remembered_cwd()));
+    let command = session.as_ref().map(|s| &s.launch);
+
+    // Saved layouts and history are persisted independently. Never overwrite
+    // an existing history or attach a copy to another live terminal.
+    let active = sessions.inner.lock().unwrap();
+    if active
+        .get(source)
+        .is_some_and(|s| s.workspace_id != workspace_id)
+    {
+        return Err("workspace mismatch".into());
+    }
+    let mut store = history().lock().unwrap();
+    if active.contains_key(target) || !store.copy_session(source, target) {
+        let max = active
+            .keys()
+            .chain(store.sessions.keys())
+            .filter_map(|key| key.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        return Ok(json!({"retryAfter": max}));
+    }
+    Ok(json!({"command": command, "cwd": cwd, "fallback": fallback}))
+}
+
+#[tauri::command]
+async fn copy_terminal(
+    state: tauri::State<'_, AppState>,
+    source: String,
+    target: String,
+    workspace_id: u64,
+) -> Result<serde_json::Value, String> {
+    let sessions = state.sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        prepare_terminal_copy(&sessions, &source, &target, workspace_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The session shell's current working directory (/proc pid cwd) —
 /// feeds the workspace path memory (per-terminal cwd restore).
 #[tauri::command]
@@ -1523,7 +1625,7 @@ async fn session_cwd(
     tauri::async_runtime::spawn_blocking(move || {
         sessions
             .get(&session_id)
-            .and_then(|s| platform::process_cwd(s.pid))
+            .and_then(|s| s.live_cwd().or_else(|| s.remembered_cwd()))
     })
     .await
     .map_err(|e| format!("task failed: {e}"))
@@ -2035,6 +2137,8 @@ pub fn run() {
             default_shell,
             close_session,
             session_cwd,
+            copy_terminal,
+            terminal_link::open_terminal_link,
             ws_port,
             list_shells,
             list_path_commands,
@@ -2151,6 +2255,28 @@ mod workspace_history_tests {
         let old: super::HistEntry =
             serde_json::from_str(r#"{"cmd":"pwd","id":1,"hits":1}"#).unwrap();
         assert_eq!(old.used_at, 0);
+    }
+
+    #[test]
+    fn copied_history_is_an_independent_snapshot() {
+        let mut store = HistoryStore::default();
+        for cmd in ["pwd", "ls", "ls", " hidden"] {
+            store.record("a", cmd.into());
+        }
+        assert!(store.copy_session("a", "b"));
+        assert!(!store.copy_session("a", "b"));
+        assert!(!store.copy_session("a", "a"));
+        let copy = store.get("b");
+        assert_eq!(copy.len(), 2);
+        assert_eq!((copy[0].cmd.as_str(), copy[0].hits), ("ls", 2));
+        assert_eq!(copy[0].used_at, store.get("a")[0].used_at);
+        assert_eq!(copy[1].cmd, "pwd");
+        let id = copy[0].id;
+        assert!(!store.delete("a", id));
+        store.record("b", "ls".into());
+        assert_eq!(store.get("a")[0].hits, 2);
+        store.remove_session("a");
+        assert_eq!(store.get("b")[0].hits, 3);
     }
 
     #[test]
@@ -2473,6 +2599,114 @@ mod pty_state_tests {
             r#"{"type":"resize","cols":32768,"rows":20}"#,
         ] {
             assert_eq!(resize_request(msg), None);
+        }
+    }
+
+    #[test]
+    fn copy_before_shell_start_skips_occupied_history() {
+        let sessions = SessionMap::default();
+        let src = "copy-pending";
+        let target = "copy-new";
+        let occupied = "875431";
+        {
+            let mut store = history().lock().unwrap();
+            store.record(src, "pwd".into());
+            store.record(occupied, "ls".into());
+        }
+        let collision = prepare_terminal_copy(&sessions, src, occupied, 1).unwrap();
+        assert!(collision["retryAfter"].as_u64().unwrap() >= 875431);
+        let copy = prepare_terminal_copy(&sessions, src, target, 1).unwrap();
+        assert_eq!(copy["fallback"], true);
+        assert!(copy["command"].is_null());
+        let mut store = history().lock().unwrap();
+        assert_eq!(store.get(target)[0].cmd, "pwd");
+        assert_eq!(store.get(occupied)[0].cmd, "ls");
+        for id in [src, target, occupied] {
+            store.remove_session(id);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_uses_live_directory_and_original_shell() {
+        let sessions: Arc<SessionMap> = Arc::default();
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("copy dir");
+        std::fs::create_dir(&inside).unwrap();
+        let start = |id: &str, cwd: &str, command: Vec<String>| {
+            spawn_pty(
+                id.into(),
+                33,
+                "sh".into(),
+                sessions.clone(),
+                80,
+                24,
+                Some(command),
+                None,
+                Some(cwd.to_owned()),
+            )
+            .unwrap();
+            sessions.get(id).unwrap()
+        };
+        let source = start(
+            "copy-src",
+            dir.path().to_str().unwrap(),
+            vec!["/bin/sh".into(), "-i".into()],
+        );
+        source
+            .writer
+            .lock()
+            .unwrap()
+            .write_all(b"cd 'copy dir'\n")
+            .unwrap();
+        let expected = inside.canonicalize().unwrap();
+        for _ in 0..100 {
+            if platform::process_cwd(source.pid)
+                .as_deref()
+                .map(std::path::Path::new)
+                == Some(&expected)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(super::prepare_terminal_copy(&sessions, "copy-src", "copy-dst", 34).is_err());
+        let info = super::prepare_terminal_copy(&sessions, "copy-src", "copy-dst", 33).unwrap();
+        assert_eq!(info["command"], serde_json::json!(["/bin/sh", "-i"]));
+        let dest = start(
+            "copy-dst",
+            info["cwd"].as_str().unwrap(),
+            serde_json::from_value(info["command"].clone()).unwrap(),
+        );
+        assert_ne!(dest.pid, source.pid);
+        assert_eq!(
+            platform::process_cwd(dest.pid).as_deref(),
+            expected.to_str()
+        );
+        let collision = prepare_terminal_copy(&sessions, "copy-src", "copy-dst", 33).unwrap();
+        assert!(collision["retryAfter"].is_number());
+        source.writer.lock().unwrap().write_all(b"exit\n").unwrap();
+        for _ in 0..100 {
+            if source.exit_status.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let after_exit = prepare_terminal_copy(&sessions, "copy-src", "copy-exited", 33).unwrap();
+        assert_eq!(after_exit["fallback"], true);
+        assert_eq!(after_exit["cwd"], info["cwd"]);
+        assert_eq!(after_exit["command"], info["command"]);
+        // Simulate removal of the last known directory without changing the running destination.
+        *source.last_cwd.lock().unwrap() =
+            Some(dir.path().join("deleted").to_string_lossy().into_owned());
+        let stale = prepare_terminal_copy(&sessions, "copy-src", "copy-stale", 33).unwrap();
+        assert_eq!(stale["cwd"].as_str(), dir.path().to_str());
+        for id in ["copy-exited", "copy-stale"] {
+            history().lock().unwrap().remove_session(id);
+        }
+        for session in [source, dest] {
+            let _ = session.killer.lock().unwrap().kill();
+            super::history().lock().unwrap().remove_session(&session.id);
         }
     }
 

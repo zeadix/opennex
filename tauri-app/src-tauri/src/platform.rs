@@ -11,6 +11,59 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+/// Only called after validating a URL or resolving an absolute local path.
+pub fn open_default(target: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::ptr::null;
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+        // SAFETY: both UTF-16 strings live through the call, no argument string.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                wide("open").as_ptr(),
+                wide(target).as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            return Err("open failed".into());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let app = if cfg!(target_os = "macos") {
+            "/usr/bin/open"
+        } else {
+            "xdg-open"
+        };
+        let status = Command::new(app)
+            .arg(target)
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("open failed".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn executable_file(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
 
 /// sysinfo 在 Windows 读取 CurrentBuildNumber。xterm 根据该值区分新旧
 /// ConPTY 的换行、回滚区处理。其他系统保持原有 VT 行为。

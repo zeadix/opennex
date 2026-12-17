@@ -1,7 +1,7 @@
 import "./tools.css";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Layout, Model, Actions, Action } from "flexlayout-react";
+import { Layout, Model, Actions, Action, DockLocation, type TabNode } from "flexlayout-react";
 // REQUIRED: flexlayout's structural classes (tabsets, tabs, dividers)
 // carry the entire layout geometry — without this sheet the dock
 // collapses into stacked blocks.
@@ -27,7 +27,7 @@ import QuickSettingsPage from "../pages/QuickSettingsPage";
 import PromptDialog from "../components/PromptDialog";
 import type { Settings } from "../settings";
 import {
-  canCloseTerminal, collectModelTermSlots, isDefaultTabName,
+  canCloseTerminal, collectModelTermSlots, isDefaultTabName, defaultTabName, nextSlot, seedTermSlots,
 } from "./model";
 import { panelTitles } from "./titles";
 import { invoke } from "../terminal/tauri";
@@ -144,7 +144,7 @@ export default function DockRoot({
   const [tplMenu, setTplMenu] = useState(false);
   const [tplPosition, setTplPosition] = useState({ left: 0, top: 0 });
   const [, refreshBroadcast] = useState(0);
-  // Term-tab context menu state (rename / close).
+  // Term-tab context menu state (rename / duplicate / close).
   const [termTabMenu, setTermTabMenu] = useState<{ x: number; y: number; tabId: string; name: string } | null>(null);
   // 标签自动命名:每个 slot 最近一次自动命名的名字,以及自动命名之前的名字。
   // 当前标签名是默认名(`<shell> <n>`)或上一次的自动名时才允许再次自动改名
@@ -265,11 +265,19 @@ export default function DockRoot({
   useEffect(() => {
     if (!termTabMenu) return;
     const close = () => setTermTabMenu(null);
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
+    window.addEventListener("keydown", escape, true);
     window.addEventListener("mousedown", close);
     window.addEventListener("blur", close);
     return () => {
       window.removeEventListener("mousedown", close);
       window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", escape, true);
     };
   }, [termTabMenu]);
 
@@ -343,6 +351,68 @@ export default function DockRoot({
   const activeWs = workspaces.find((w: any) => w.id === activeWsId);
   const locked = !!activeWs?.locked;
   const remote=useRemote(isToolOpen(mainModel,"remote"),activeWsId,locked);
+  // A pending copy must not populate a hidden, locked or replaced workspace.
+  const copyScope = useRef<Model | null>(null);
+  useEffect(() => {
+    copyScope.current = locked ? null : termModel;
+    return () => { copyScope.current = null; };
+  }, [termModel, activeWsId, locked]);
+
+  const copyTerminal = async (tabId: string) => {
+    setTermTabMenu(null);
+    const original = termModel.getNodeById(tabId);
+    const source = /^term-(\d+)$/.exec(tabId)?.[1];
+    if (!original || !source || locked) return;
+    const config = (original as TabNode).getConfig() ?? {};
+    const current = () => copyScope.current === termModel && termModel.getNodeById(tabId) === original;
+    const notify = (text: string) => window.dispatchEvent(new CustomEvent("opennex-toast", {
+      detail: { text, ms: 3000 },
+    }));
+    type Snapshot = {command: string[] | null; cwd: string | null; fallback: boolean};
+    let slot = nextSlot();
+    let prepared = false;
+    try {
+      let snapshot: Snapshot;
+      for (;;) {
+        const result = await invoke<Snapshot | {retryAfter: number}>("copy_terminal", {
+          source, target: String(slot), workspaceId: activeWsId,
+        });
+        if (!("retryAfter" in result)) {
+          snapshot = result;
+          prepared = true;
+          break;
+        }
+        if (!current()) return;
+        seedTermSlots(result.retryAfter);
+        slot = nextSlot();
+      }
+      if (!current()) return;
+      const id = "term-" + slot;
+      const command = snapshot.command ?? config.command ?? null;
+      const shell = command?.[0] ?? config.shell ?? null;
+      const cwd = snapshot.cwd ?? cwdMap[source] ?? config.cwd ?? null;
+      const parent = original.getParent();
+      if (!parent) return;
+      const index = parent.getChildren().indexOf(original);
+      if (index < 0) return;
+      termModel.doAction(Actions.addNode({
+        type: "tab", id, component: "termpane", name: defaultTabName(slot, shell ?? defaultShell),
+        enableClose: true, enableRenderOnDemand: false,
+        config: { slot, command, shell, cwd },
+      }, parent.getId(), DockLocation.CENTER, index + 1, true));
+      termModel.doAction(Actions.setActiveTabset(parent.getId()));
+      focusedSlot.value = slot;
+      if (snapshot.fallback) notify(T.cCopyTerminalFallback);
+    } catch (error) {
+      console.error("copy_terminal", error);
+      if (current()) notify(T.cCopyTerminalFailed);
+    } finally {
+      if (prepared && !termModel.getNodeById("term-" + slot)) {
+        void invoke("close_session", { sessionId: String(slot) }).catch(() => {});
+      }
+    }
+  };
+
   const termFactory = (tn: any) => {
     const tcomp = tn.getComponent();
     if (tcomp === "termpane") {
@@ -396,7 +466,7 @@ export default function DockRoot({
           onRenderTab={(node, renderValues) => {
             if (node.getComponent() === "termpane") {
               const slot = Number((/term-(\d+)/.exec(node.getId() ?? "") ?? [])[1] ?? 0);
-              // Right-click a terminal tab: rename / close; 前缀是忙闲点。
+              // Right-click a terminal tab: rename / duplicate / close; 前缀是忙闲点。
               renderValues.content = (
                 <span
                   className="flex items-center gap-1.5"
@@ -631,8 +701,8 @@ export default function DockRoot({
         <div
           className="ctx-menu animate-fade-up"
           style={{
-            left: Math.max(4, Math.min(termTabMenu.x, window.innerWidth - 176)),
-            top: Math.max(4, Math.min(termTabMenu.y, window.innerHeight - 100)),
+            left: Math.max(4, Math.min(termTabMenu.x, window.innerWidth - 244)),
+            top: Math.max(4, Math.min(termTabMenu.y, window.innerHeight - 128)),
           }}
           onMouseDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
@@ -650,6 +720,13 @@ export default function DockRoot({
             }}
           >
             <FiEdit2 size={13} /> {T.rename}
+          </button>
+          <button
+            className="ctx-item"
+            disabled={locked}
+            onClick={() => void copyTerminal(termTabMenu.tabId)}
+          >
+            <FiCopy size={13} /> {T.cCopyTerminal}
           </button>
           <button
             className="ctx-item hover:!text-[var(--danger)] disabled:opacity-40"

@@ -1,6 +1,6 @@
 [package]
 name = "opennex-tauri"
-version = "0.1.81"
+version = "0.1.82"
 edition = "2021"
 
 [lib]
@@ -34,6 +34,8 @@ tauri-plugin-clipboard-manager = "2.5.0"
 # 进程表快照(ToolHelp)+ 控制台成员查询(Console / Pipes)+ 句柄与等待(Threading)
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Console",
   "Win32_System_Pipes",

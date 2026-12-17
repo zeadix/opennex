@@ -615,3 +615,17 @@ img, svg { -webkit-user-drag: none; }
 @container (max-width: 260px) {
   .term-dock .term-host { inset: 4px; }
 }
+
+.xterm .xterm-screen.opennex-link-hover,
+.xterm .xterm-screen.opennex-link-hover * { cursor: pointer !important; }
+
+.term-host.term-file-target::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  z-index: 30;
+  pointer-events: none;
+  border: 2px dashed var(--accent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}

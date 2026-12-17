@@ -1,3 +1,4 @@
+import { listenForFileDrops } from "./terminal/fileDrop";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Actions, DockLocation, Model, TabNode } from "flexlayout-react";
 import DockRoot from "./dock/DockRoot";
@@ -163,6 +164,7 @@ export default function App() {
   const winZ = useRef(1);
   const updates = useUpdates();
   useEffect(startUpdateCheck, []);
+  useEffect(listenForFileDrops, []);
   // AI 定时任务调度器：每秒检查到期的「定时执行命令」任务。
   useEffect(startAiTaskTicker, []);
   // 一次性：快捷键迁移提示（旧默认已切换为终端友好方案）。
