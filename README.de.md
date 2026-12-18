@@ -2,14 +2,36 @@
 
 # OpenNex
 
-OpenNex bündelt geteilte Terminalansichten, Tabs und SSH-Sitzungen nach Projekt. Die Oberfläche ist in 9 Sprachen verfügbar.
+OpenNex bündelt lokale Terminals und SSH-Sitzungen nach Projekt unter Windows, macOS und Linux. Behalte Änderungen, Entwicklungsserver und Tests im selben Fenster im Blick.
 
 [Download](https://opennex.zeadix.com/en/download/) · [Anleitung](https://opennex.zeadix.com/en/docs/) · [GitHub Releases](https://github.com/zeadix/opennex/releases)
 
-![OpenNex](https://opennex.zeadix.com/ss/en-workspace.webp)
+![OpenNex mit Git, Verzeichnisliste, Server und Tests](assets/readme/en-workspace.webp)
 
-- Durchsuche Verlauf und Favoriten und prüfe die Argumente vor der Ausführung.
-- Öffne ausgewählte Terminals auf dem Smartphone im Lesemodus und erlaube Eingaben bei Bedarf.
+Jeder Arbeitsbereich speichert seine Tabs und Aufteilung. Über das Kontextmenü eines Tabs öffnest du eine unabhängige Sitzung mit derselben Shell, demselben Verzeichnis und einer Kopie des Befehlsverlaufs.
+
+## Dateien aus Verzeichnislisten öffnen
+
+Führe lokal `ls`, `dir` oder `Get-ChildItem` aus. Halte **Strg** gedrückt und zeige auf einen Namen, um den Pfad zu sehen. Ein Klick öffnet die Datei in der Standardanwendung oder den Ordner im Dateimanager. Unter macOS funktioniert auch **⌘**.
+
+![Dateien aus Verzeichnislisten öffnen](assets/readme/en-files.webp)
+
+- **Pfade einfügen** – Ziehe Dateien oder Ordner ins Terminal oder wähle sie im Kontextmenü aus. Prüfe die absoluten Pfade vor der Eingabe.
+- **Symbole** – In den Schnell- oder allgemeinen Einstellungen kannst du die Symbole ausblenden. Die Namen bleiben anklickbar.
+
+## Befehle mit Alt finden
+
+Tippe **Alt** an und durchsuche Verlauf und Favoriten nach Befehl, Name oder Notiz. Mit **↑ ↓** auswählen und mit **Enter** einfügen. Prüfe Verzeichnis, Argumente und Host, bevor du erneut **Enter** drückst.
+
+<img src="assets/readme/en-commands.webp" alt="Befehle mit Alt finden" width="560">
+
+## Fernzugriff und Werkzeuge
+
+- **Fernsteuerung** – Zeige ausgewählte Terminals im Smartphone-Browser im vertrauenswürdigen LAN an. Der Zugriff ist zunächst schreibgeschützt. Eingaben kannst du jederzeit erlauben und wieder sperren.
+- **KI-Assistent** – Analysiere Fehler im Terminalkontext und prüfe Vorschläge vor dem Einfügen.
+- **Anpassung** – 9 Sprachen, helle und dunkle Designs, eigene Schriften und Tastenkürzel. Klicke zum Prüfen auf Updates auf die Versionsnummer.
+
+## Download und Installation
 
 | Windows | macOS | Linux |
 | --- | --- | --- |

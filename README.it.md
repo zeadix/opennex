@@ -2,14 +2,36 @@
 
 # OpenNex
 
-OpenNex organizza pannelli, schede e sessioni SSH per progetto. L’interfaccia è disponibile in 9 lingue.
+OpenNex riunisce terminali locali e sessioni SSH per progetto su Windows, macOS e Linux. Controlla modifiche, server di sviluppo e test in una sola finestra.
 
 [Scarica](https://opennex.zeadix.com/en/download/) · [Guida](https://opennex.zeadix.com/en/docs/) · [GitHub Releases](https://github.com/zeadix/opennex/releases)
 
-![OpenNex](https://opennex.zeadix.com/ss/en-workspace.webp)
+![OpenNex con Git, file, server di sviluppo e test](assets/readme/en-workspace.webp)
 
-- Cerca i comandi nella cronologia e nei preferiti e controlla i parametri prima di eseguirli.
-- Visualizza i terminali selezionati sul telefono in sola lettura e abilita la scrittura quando serve.
+Ogni spazio di lavoro salva le proprie schede e la disposizione dei pannelli. Dal menu contestuale di una scheda puoi creare una sessione indipendente con la stessa shell, la stessa cartella e una copia della cronologia.
+
+## Aprire i file dal terminale
+
+Esegui `ls`, `dir` o `Get-ChildItem` in locale. Tieni premuto **Ctrl** e passa sul nome per vedere il percorso. Un clic apre il file con l’app predefinita o la cartella nel gestore dei file. Su macOS funziona anche **⌘**.
+
+![Aprire i file dal terminale](assets/readme/en-files.webp)
+
+- **Percorsi** – Trascina file o cartelle nel terminale o sceglili dal menu contestuale. Verifica il percorso assoluto prima di premere Invio.
+- **Icone** – Puoi nasconderle dalle impostazioni rapide o generali. I nomi rimangono cliccabili.
+
+## Ritrovare i comandi con Alt
+
+Premi brevemente **Alt** per cercare nella cronologia e nei preferiti per comando, nome o nota. Seleziona con **↑ ↓** e inserisci con **Invio**. Verifica cartella, argomenti e host prima di premere nuovamente **Invio**.
+
+<img src="assets/readme/en-commands.webp" alt="Ritrovare i comandi con Alt" width="560">
+
+## Accesso remoto e strumenti
+
+- **Controllo remoto** – Visualizza i terminali scelti dal telefono su una rete locale fidata. L’accesso iniziale è in sola lettura. Puoi concedere o revocare il permesso di scrittura.
+- **Assistente IA** – Analizza gli errori usando il contesto del terminale e verifica i suggerimenti prima di inserirli.
+- **Preferenze** – 9 lingue, temi chiari e scuri, caratteri e scorciatoie personalizzabili. Fai clic sulla versione per verificare gli aggiornamenti.
+
+## Download e installazione
 
 | Windows | macOS | Linux |
 | --- | --- | --- |

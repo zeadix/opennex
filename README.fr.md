@@ -2,14 +2,36 @@
 
 # OpenNex
 
-OpenNex regroupe les volets de terminal, les onglets et les sessions SSH par projet. L’interface est disponible en 9 langues.
+OpenNex regroupe les terminaux locaux et les sessions SSH par projet sous Windows, macOS et Linux. Suivez les modifications, le serveur de développement et les tests dans une seule fenêtre.
 
 [Télécharger](https://opennex.zeadix.com/en/download/) · [Guide](https://opennex.zeadix.com/en/docs/) · [GitHub Releases](https://github.com/zeadix/opennex/releases)
 
-![OpenNex](https://opennex.zeadix.com/ss/en-workspace.webp)
+![OpenNex avec Git, fichiers, serveur et tests](assets/readme/en-workspace.webp)
 
-- Recherchez une commande dans l’historique ou les favoris et vérifiez ses paramètres avant de la lancer.
-- Consultez les terminaux sélectionnés en lecture seule sur votre téléphone et autorisez la saisie si nécessaire.
+Chaque espace conserve ses onglets et sa disposition. Un clic droit sur un onglet permet de le dupliquer dans une session indépendante avec le même shell, le même dossier et une copie de l’historique.
+
+## Ouvrir des fichiers depuis le terminal
+
+Lancez `ls`, `dir` ou `Get-ChildItem` en local. Maintenez **Ctrl** et survolez un nom pour afficher le chemin. Un clic ouvre le fichier dans son application par défaut ou le dossier dans le gestionnaire de fichiers. Sur macOS, **⌘** fonctionne aussi.
+
+![Ouvrir des fichiers depuis le terminal](assets/readme/en-files.webp)
+
+- **Insérer un chemin** – Déposez un fichier ou un dossier dans le terminal ou choisissez-le dans le menu contextuel. Vérifiez le chemin absolu avant de valider.
+- **Icônes** – Masquez-les dans les réglages rapides ou généraux. Les noms restent cliquables.
+
+## Retrouver une commande avec Alt
+
+Appuyez brièvement sur **Alt** pour rechercher une commande, un nom ou une note dans l’historique et les favoris. Sélectionnez avec **↑ ↓** et insérez avec **Entrée**. Vérifiez le dossier, les arguments et l’hôte avant d’appuyer à nouveau sur **Entrée**.
+
+<img src="assets/readme/en-commands.webp" alt="Retrouver une commande avec Alt" width="560">
+
+## Accès à distance et outils
+
+- **Contrôle à distance** – Consultez les terminaux choisis en lecture seule depuis un téléphone sur un réseau local de confiance. Accordez ou retirez le droit de saisie à tout moment.
+- **Assistant IA** – Analysez les erreurs avec le contexte du terminal et vérifiez les commandes proposées avant insertion.
+- **Personnalisation** – 9 langues, thèmes clairs et sombres, polices et raccourcis personnalisables. Cliquez sur la version pour rechercher des mises à jour.
+
+## Téléchargement et installation
 
 | Windows | macOS | Linux |
 | --- | --- | --- |

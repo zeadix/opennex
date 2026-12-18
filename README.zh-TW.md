@@ -2,14 +2,36 @@
 
 # OpenNex
 
-跨平台終端工作台。依專案管理分割視窗、分頁與 SSH 工作階段，支援 9 種介面語言。
+OpenNex 是適用於 Windows、macOS 和 Linux 的終端機工作台。依專案整理本機終端機與 SSH 工作階段，在同一個視窗查看程式碼異動、執行服務與追蹤測試結果。
 
 [下載](https://opennex.zeadix.com/zh/download/) · [使用指南](https://opennex.zeadix.com/zh/docs/) · [GitHub Releases](https://github.com/zeadix/opennex/releases)
 
-![OpenNex](https://opennex.zeadix.com/ss/zh-workspace.webp)
+![OpenNex 分割畫面中的 Git 狀態、目錄清單、開發伺服器與測試](assets/readme/zh-workspace.webp)
 
-- 搜尋指令歷史與收藏，確認參數後再執行。
-- 在手機上以唯讀模式查看選取的終端，需要輸入時再授權。
+各工作區分別保存分頁與分割配置。用滑鼠右鍵按一下分頁，即可複製出獨立的終端機，沿用原本的 Shell、工作目錄與已記錄的指令歷程。
+
+## 從目錄清單開啟檔案
+
+在本機執行 `ls`、`dir` 或 `Get-ChildItem`。按住 **Ctrl** 將滑鼠移到名稱上查看路徑，按一下即可用預設應用程式開啟檔案，或用檔案管理員開啟資料夾。macOS 也支援 **⌘**。
+
+![從目錄清單開啟檔案](assets/readme/zh-files.webp)
+
+- **插入路徑**　拖入檔案或資料夾，或從右鍵選單挑選。確認絕對路徑後再按 Enter。
+- **切換圖示**　在快捷設定或一般設定中切換。隱藏圖示後仍可按一下名稱開啟檔案。
+
+## 用 Alt 找回指令
+
+輕按 **Alt**，依指令、名稱或備註搜尋歷程與收藏。用 **↑ ↓** 選擇，按 **Enter** 填入。檢查目錄、參數與主機後，再按 **Enter** 執行。
+
+<img src="assets/readme/zh-commands.webp" alt="用 Alt 找回指令" width="560">
+
+## 遠端控制與工作台工具
+
+- **遠端控制**　在可信任的區域網路內，以手機瀏覽器唯讀查看指定終端機。可隨時授予或撤銷輸入權限。
+- **AI 助手**　搭配終端機內容分析錯誤，檢查建議的指令後再填入。
+- **個人化**　支援 9 種介面語言、深淺色主題、自訂字型與快速鍵。按一下版本號即可檢查更新。
+
+## 下載與安裝
 
 | Windows | macOS | Linux |
 | --- | --- | --- |

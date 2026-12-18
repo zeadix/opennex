@@ -2,14 +2,36 @@
 
 # OpenNex
 
-A cross-platform terminal workspace with split panes, tabs and SSH sessions grouped by project. Available in 9 languages.
+OpenNex is a terminal workspace for Windows, macOS and Linux. Group local shells and SSH sessions by project. Review changes, run a server and watch tests in one window.
 
 [Download](https://opennex.zeadix.com/en/download/) · [Guide](https://opennex.zeadix.com/en/docs/) · [GitHub Releases](https://github.com/zeadix/opennex/releases)
 
-![OpenNex](https://opennex.zeadix.com/ss/en-workspace.webp)
+![OpenNex with Git and a directory listing on the left, a dev server and tests on the right](assets/readme/en-workspace.webp)
 
-- Search command history and favorites, then review arguments before running a command.
-- Share selected terminals with your phone in read-only mode and grant input access when needed.
+Each workspace keeps its own tabs and split layout. Right-click a tab and choose **Duplicate terminal** to start an independent session with the same shell, working directory and a copy of the recorded command history.
+
+## Open files from directory listings
+
+Run `ls`, `dir` or `Get-ChildItem` in a local terminal. Hold **Ctrl** and hover to see the path. Click to open a file in its default app or a folder in the file manager. On macOS, **⌘** works too.
+
+![Open files from directory listings](assets/readme/en-files.webp)
+
+- **Insert a path.** Drop files or folders into the terminal or pick them from the context menu. Review the absolute paths before pressing Enter.
+- **Toggle icons.** Use Quick Settings or Settings → General → Terminal files. Clickable names still work with icons hidden.
+
+## Recall commands with Alt
+
+Tap **Alt** to search history and favorites by command, name or note. Use **↑ ↓** to select and **Enter** to insert. Check the directory, arguments and host before pressing **Enter** again to run.
+
+<img src="assets/readme/en-commands.webp" alt="Recall commands with Alt" width="560">
+
+## Remote access and workspace tools
+
+- **Remote control.** View selected terminals in a phone browser on a trusted LAN. Sessions start read-only. Grant and revoke input access as needed.
+- **AI assistant.** Use terminal context to investigate errors and review suggested commands before inserting them.
+- **Preferences.** Choose from 9 interface languages, light and dark themes, custom fonts and shortcuts. Click the version number to check for updates.
+
+## Download and install
 
 | Windows | macOS | Linux |
 | --- | --- | --- |
