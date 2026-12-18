@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -37,29 +38,36 @@ def bundle_formats(system, machine):
 
 
 @contextmanager
-def vite(port):
+def vite(port, *, fallback=False):
     # Launch Node directly so terminating the child also stops Vite on Windows.
     # Wait for this process's own ready message, never reuse an unrelated server.
-    cmd = ["node", "node_modules/vite/bin/vite.js", "--port", str(port), "--strictPort"]
+    strict = "--no-strictPort" if fallback else "--strictPort"
+    cmd = ["node", "node_modules/vite/bin/vite.js", "--port", str(port), strict]
     ready = Event()
+    url = None
     child = subprocess.Popen(cmd, cwd=APP, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def forward_output():
+        nonlocal url
         with child.stdout as stream:
             for line in stream:
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
-                if b"Local:" in line:
-                    ready.set()
+                if not ready.is_set() and b"Local:" in line:
+                    plain = re.sub(rb"\x1b\[[0-9;]*m", b"", line)
+                    match = re.search(rb"Local:\s+http://localhost:(\d+)/", plain)
+                    if match:
+                        url = "http://localhost:" + match[1].decode("ascii")
+                        ready.set()
         child.wait()
         ready.set()
 
     reader = Thread(target=forward_output, daemon=True)
     try:
         reader.start()
-        if not ready.wait(45) or child.poll() is not None:
+        if not ready.wait(45) or not url or child.poll() is not None:
             raise RuntimeError(f"Vite failed on port {port}. Check the output above.")
-        yield
+        yield url
     finally:
         if child.poll() is None:
             child.terminate()
@@ -79,7 +87,7 @@ def tests(suite):
         run("node", "--test", *["tests/" + name for name in files])
     if suite in ("ui", "all"):
         run("node", "node_modules/playwright/cli.js", "install", "chromium", "webkit")
-        cases = ["workbench", "tool-panels", "history-palette", "terminal-links", "terminal-drop", "terminal-copy", "remote-flow"]
+        cases = ["workbench", "tool-panels", "history-palette", "terminal-links", "terminal-listing", "terminal-drop", "terminal-copy", "remote-flow"]
         if SYSTEM == "Linux":
             cases.append("terminal-wrap")
         with vite(5185):
@@ -137,8 +145,10 @@ def main():
     if args.command == "setup" or not all((MODULES / file).is_file() for file in required):
         run(npm, "ci")
     if args.command == "dev":
-        with vite(5183):
-            run("cargo", "run", cwd=RUST)
+        with vite(5183, fallback=True) as url:
+            config = json.loads(os.environ.get("TAURI_CONFIG") or "{}")
+            config.setdefault("build", {})["devUrl"] = url
+            run("cargo", "run", cwd=RUST, env=dict(os.environ, TAURI_CONFIG=json.dumps(config)))
     elif args.command == "check":
         run("node", "node_modules/typescript/bin/tsc", "--noEmit")
         run("cargo", "fmt", "--all", "--", "--check", cwd=RUST)

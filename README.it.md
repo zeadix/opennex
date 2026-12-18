@@ -24,7 +24,7 @@ Esegui i comandi dalla radice del repository desktop. Le dipendenze mancanti ven
 
 ### Avvio multipiattaforma
 
-Vite e l’app si avviano insieme. Il server si arresta alla chiusura. Lo sviluppo usa la porta 5183 e i test del browser la 5185.
+Vite e l’app si avviano insieme. Il server si arresta alla chiusura. Se la porta 5183 è occupata, il server usa la successiva disponibile. I test del browser usano la porta 5185.
 
 ```bash
 # Linux / macOS

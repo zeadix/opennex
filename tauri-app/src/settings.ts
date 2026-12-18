@@ -1,7 +1,24 @@
 // App settings persisted in localStorage (v1 — SQLite later).
 import { useEffect, useState } from "react";
 
+export const defaultFileView = {
+  iconsEnabled: true,
+  fileIcons: true,
+  folderIcons: true,
+  openFiles: true,
+  openFolders: true,
+  pathHints: true,
+  monoIcons: false,
+  smallIcons: false,
+};
+export type FileView = typeof defaultFileView;
+
+export function listingIconsEnabled(view: FileView) {
+  return view.iconsEnabled && (view.fileIcons || view.folderIcons);
+}
+
 export interface Settings {
+  fileView: FileView;
   shell: string;
   shellArgs?: string[];
   fontSize: number;
@@ -37,6 +54,7 @@ export interface Settings {
 const KEY = "opennex-settings";
 
 export const defaultSettings: Settings = {
+  fileView: defaultFileView,
   shell: "",
   fontSize: 14,
   autoMatch: true,
@@ -61,7 +79,7 @@ export function loadSettings(): Settings {
     if (saved?.fontDefaultsVersion == null && !saved.termFont && saved.fontSize === 13) {
       saved.fontSize = defaultSettings.fontSize;
     }
-    return { ...defaultSettings, ...saved };
+    return { ...defaultSettings, ...saved, fileView: { ...defaultFileView, ...saved.fileView } };
   } catch {
     return { ...defaultSettings };
   }

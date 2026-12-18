@@ -188,6 +188,30 @@ for (const [engine, dpr] of [[webkit, 1], [chromium, 1.25]]) {
       run(header+"不同\r\n\r输出", header+"不同\r\n\r输出");
       run("正常输出\r\n\r第二行", "正常输出\r\n\r第二行");
     });
+    // Real Bash, GNU ls and ANSI output. Only the native filesystem IPC is stubbed.
+    await page.evaluate(() => {
+      const api = window.__TAURI_INTERNALS__, old = api.invoke;
+      api.invoke = async (cmd, args) => {
+        if (cmd === "terminal_listing" && args.directory === "demo") {
+          return {directory:"/demo", entries:[["src",true],["Makefile",false],["hello world.py",false]]};
+        }
+        return old(cmd,args);
+      };
+    });
+    await page.keyboard.type("mkdir -p demo/src && touch demo/Makefile 'demo/hello world.py'");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => window.grid().lines.join("").includes("demo/Makefile"));
+    await check();
+    await page.keyboard.type("ls --color=always demo");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".terminal-list-icons svg").length === 3, null, {timeout:4000})
+      .catch(async e => {throw new Error(e.message + JSON.stringify(await grid()));});
+    await check();
+    await page.keyboard.type("ls -l demo");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".terminal-list-icons svg").length === 6, null, {timeout:4000})
+      .catch(async e => {throw new Error(e.message + JSON.stringify(await grid()));});
+    await check();
     assert.deepEqual(errors, []);
     console.log(engine.name(), dpr, "PASS 全屏切换、长提示符、光标编辑、窗口缩放、中英文、PTY 尺寸");
   } finally {

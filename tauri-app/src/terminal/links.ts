@@ -1,3 +1,6 @@
+import type { FileView } from "../settings";
+import type { attachListings } from "./listings";
+import { gridLine } from "./gridLine";
 import type { Terminal } from "@xterm/xterm";
 import { invoke } from "./tauri";
 
@@ -10,41 +13,10 @@ function webTarget(text: string) {
   return "https://" + www[1].replace(/\\\./g, ".") + text.slice(www[1].length);
 }
 
-// Offsets in the string are UTF-16 units, but the pointer and underline use
-// terminal cells. Map both halves of wide characters and all combining marks.
 function hitTest(term: Terminal, row: number, col: number, local: boolean) {
-  const buffer = term.buffer.active;
-  const y = buffer.viewportY + row;
-  let first = y, last = y;
-  const limit = Math.ceil(8192 / term.cols) + 1;
-  while (first && buffer.getLine(first)?.isWrapped) {
-    first--;
-    if (y - first > limit) return;
-  }
-  while (buffer.getLine(last + 1)?.isWrapped) {
-    last++;
-    if (last - first > limit) return;
-  }
-  let text = "";
-  const starts: number[] = [], ends: number[] = [];
-  for (let r = first; r <= last; r++) {
-    const line = buffer.getLine(r);
-    if (!line) return;
-    for (let x = 0; x < term.cols; x++) {
-      const cell = line.getCell(x);
-      if (!cell?.getWidth()) continue;
-      // xterm leaves a blank when a two-cell glyph wraps at the last column.
-      if (r < last && x === term.cols - 1 && !cell.getChars() &&
-          buffer.getLine(r + 1)?.getCell(0)?.getWidth() === 2) continue;
-      const pos = (r - buffer.viewportY) * term.cols + x;
-      const chars = cell.getChars() || " ";
-      for (let i = 0; i < chars.length; i++) {
-        starts.push(pos);
-        ends.push(pos + cell.getWidth());
-      }
-      text += chars;
-    }
-  }
+  const line = gridLine(term, row);
+  if (!line) return;
+  const { text, starts, ends } = line;
   const point = row * term.cols + col;
   const tokens = /(?:^|[\s([{=:"'<>，。])("[^"]+"|'[^']+'|https?:\/\/[^\s<>"']+|(?:[a-z]:[\\/]|[~.]?\.?[\\/]|[\w.\-\p{L}]+[\\/]|[\w\-\p{L}]*\.[\w\p{L}]+)[^\s<>"']*)/giu;
   for (const match of text.matchAll(tokens)) {
@@ -64,7 +36,8 @@ function hitTest(term: Terminal, row: number, col: number, local: boolean) {
   }
 }
 
-export function attachTerminalLinks(term: Terminal, sessionId: number, local: () => boolean, failed: () => void) {
+export function attachTerminalLinks(term: Terminal, sessionId: number, local: () => boolean,
+    listings: ReturnType<typeof attachListings>, settings: () => FileView, failed: () => void) {
   const screen = term.element!.querySelector<HTMLElement>(".xterm-screen")!;
   const mac = /Mac/.test(navigator.platform);
   const modified = (e: KeyboardEvent | MouseEvent) =>
@@ -86,7 +59,13 @@ export function attachTerminalLinks(term: Terminal, sessionId: number, local: ()
     const col = Math.floor((e.clientX - box.left) * term.cols / box.width);
     const row = Math.floor((e.clientY - box.top) * term.rows / box.height);
     if (col >= 0 && col < term.cols && row >= 0 && row < term.rows) {
-      return hitTest(term, row, col, local());
+      const view = settings();
+      const item = local() && listings.lookup(row * term.cols + col);
+      if (item) return (item.folder ? view.openFolders : view.openFiles) ? item : undefined;
+      const link = hitTest(term, row, col, local() && (view.openFiles || view.openFolders));
+      // Explicit absolute paths (e.g. ls /tmp/file) don't depend on the working directory.
+      if (item === null && link && !/^(?:\/|[a-z]:[\\/])/i.test(link.target)) return;
+      return link;
     }
   }
   function draw() {
@@ -95,7 +74,7 @@ export function attachTerminalLinks(term: Terminal, sessionId: number, local: ()
     const link = lookup(pointer);
     if (!link) return;
     screen.classList.add("opennex-link-hover");
-    screen.title = link.target;
+    if (settings().pathHints || /^https?:\/\//i.test(link.target)) screen.title = link.target;
     for (let i = Math.max(0, link.start); i < Math.min(link.end, term.rows * term.cols);) {
       const row = Math.floor(i / term.cols);
       const next = Math.min(link.end, (row + 1) * term.cols);
@@ -149,7 +128,10 @@ export function attachTerminalLinks(term: Terminal, sessionId: number, local: ()
     consume(e);
     const up = modified(e) && lookup(e);
     if (up && down.target === up.target && down.start === up.start) {
-      void invoke("open_terminal_link", { sessionId: String(sessionId), target: up.target }).catch(failed);
+      const { openFiles, openFolders } = settings();
+      void invoke("open_terminal_link", {
+        sessionId: String(sessionId), target: up.target, openFiles, openFolders,
+      }).catch(failed);
     }
   }, options);
   const updates = [term.onScroll(reset), term.onResize(reset), term.onWriteParsed(() => {

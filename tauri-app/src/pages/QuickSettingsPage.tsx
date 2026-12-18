@@ -1,3 +1,4 @@
+import ListingIconSwitch from "../components/ListingIconSwitch";
 import { FiCopy, FiCrosshair, FiLayers, FiTerminal } from "react-icons/fi";
 import type { Settings } from "../settings";
 import { t, type Lang } from "../i18n";
@@ -52,6 +53,9 @@ export default function QuickSettingsPage({
               )}
             </div>
           ))}
+          <div className="tool-option">
+            <ListingIconSwitch view={settings.fileView} onSettings={onSettings} label={T.sListingIcons} quick />
+          </div>
         </div>
       </div>
     </ToolPanel>

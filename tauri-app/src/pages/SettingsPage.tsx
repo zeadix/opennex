@@ -1,3 +1,4 @@
+import ListingIconSwitch from "../components/ListingIconSwitch";
 import { useEffect, useMemo, useState } from "react";
 import { FiLock } from "react-icons/fi";
 import AboutPage from "./AboutPage";
@@ -309,6 +310,27 @@ export default function SettingsPage({
                       {T.clear}
                     </button>
                   </div>
+                </div>
+              </section>
+
+              <section>
+                <h2 className="mb-3 text-[15px] font-semibold">{T.sFileView}</h2>
+                <div className="space-y-3">
+                  <ListingIconSwitch view={settings.fileView} onSettings={onSettings} label={T.sListingIcons} />
+                  {([
+                    ["fileIcons", T.sFileIcons], ["folderIcons", T.sFolderIcons],
+                    ["openFiles", T.sOpenFiles], ["openFolders", T.sOpenFolders],
+                    ["pathHints", T.sPathHints], ["monoIcons", T.sMonoIcons], ["smallIcons", T.sSmallIcons],
+                  ] as const).map(([key, label]) => (
+                    !settings.fileView.iconsEnabled && key.endsWith("Icons") ? null :
+                    <label key={key} className="flex cursor-pointer items-center justify-between gap-3 text-[12px] text-[var(--text-dim)]">
+                      {label}
+                      <input type="checkbox" className="accent-[var(--accent)]"
+                        checked={settings.fileView[key]}
+                        onChange={e => onSettings({ fileView: { ...settings.fileView, [key]: e.target.checked } })}
+                      />
+                    </label>
+                  ))}
                 </div>
               </section>
 

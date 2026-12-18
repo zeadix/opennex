@@ -24,7 +24,7 @@ Run from the desktop repository root. Missing frontend dependencies install auto
 
 ### Cross-platform launch
 
-The launcher starts Vite and the app together and stops its server on exit. Development uses port 5183 and browser tests use 5185.
+The launcher starts Vite and the app together and stops its server on exit. Development starts at port 5183 and picks the next available port if busy. The browser tests use 5185.
 
 ```bash
 # Linux / macOS

@@ -431,6 +431,7 @@ export default function DockRoot({
           suggestSource={settings.suggestSource}
           followCursor={settings.followCursor}
           copyOnSelect={settings.copyOnSelect}
+          fileView={settings.fileView}
           onFontStep={onFontStep}
           onAutoName={onAutoName}
           onShellStarted={onShellStarted}

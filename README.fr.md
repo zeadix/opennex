@@ -24,7 +24,7 @@ Exécutez les commandes à la racine du dépôt client. Les dépendances manquan
 
 ### Démarrage multiplateforme
 
-Vite et l’application démarrent ensemble. Le serveur s’arrête à la fermeture. Le développement utilise le port 5183 et les tests navigateur le port 5185.
+Vite et l’application démarrent ensemble. Le serveur s’arrête à la fermeture. Si le port 5183 est occupé, le serveur utilise le port libre suivant. Les tests navigateur utilisent le port 5185.
 
 ```bash
 # Linux / macOS

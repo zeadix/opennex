@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { unsafeCommand } from "./registry";
 
-export const terminalDrops = new WeakMap<Element, (paths: string[]) => void>();
+export const terminalPathTargets = new WeakMap<Element, (source: string[] | "files" | "folders") => void>();
 
 // Wry 0.57 passes GTK widget coordinates and Cocoa points through unchanged.
 // WebView2 uses physical client pixels, including the monitor's scaling.
@@ -25,11 +25,11 @@ export function listenForFileDrops() {
     const { x, y } = payload.position;
     const hit = document.elementFromPoint(x / scale, y / scale);
     const pane = hit?.closest(".term-host");
-    const target = pane && terminalDrops.has(pane) &&
+    const target = pane && terminalPathTargets.has(pane) &&
       (hit === pane || hit?.closest(".xterm")) ? pane : null;
     if (payload.type === "drop") {
       highlight(null);
-      if (target) terminalDrops.get(target)?.(payload.paths);
+      if (target) terminalPathTargets.get(target)?.(payload.paths);
     } else {
       highlight(target);
     }
@@ -64,7 +64,7 @@ function quotePath(path: string, shell: string): string | null {
   return "'" + path.replaceAll("'", "'\\''") + "'";
 }
 
-export function droppedText(paths: string[], shell: string, line: string) {
+export function pathArguments(paths: string[], shell: string, line: string) {
   const args = paths.map(path => quotePath(path, shell.toLowerCase().replace(/\.exe$/, "")));
   if (!args.length || args.includes(null)) return null;
   // Keep "--file=" and paths already preceded by a space intact.

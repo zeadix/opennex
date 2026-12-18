@@ -1631,6 +1631,45 @@ async fn session_cwd(
     .map_err(|e| format!("task failed: {e}"))
 }
 
+/// Keep native selection local to the desktop window. The webview receives
+/// only paths explicitly picked by the user and never needs filesystem access.
+#[tauri::command]
+async fn pick_terminal_paths(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    folders: bool,
+) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let cwd = session_cwd(state, session_id).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = window.dialog().file().set_parent(&window);
+        if let Some(dir) = cwd {
+            dialog = dialog.set_directory(dir);
+        }
+        let paths = if folders {
+            dialog.blocking_pick_folders()
+        } else {
+            dialog.blocking_pick_files()
+        };
+        paths
+            .unwrap_or_default()
+            .into_iter()
+            .map(|file| {
+                let path = file.into_path().map_err(|err| err.to_string())?;
+                if !path.is_absolute() {
+                    return Err("expected an absolute path".into());
+                }
+                path.into_os_string()
+                    .into_string()
+                    .map_err(|_| "invalid path encoding".into())
+            })
+            .collect()
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
 /// Locally installed font families — feeds the WYSIWYG font pickers.
 /// Linux 走 fontconfig,macOS / Windows 扫字体目录(见 platform::list_fonts);
 /// 可能要读几百个文件,放在阻塞线程池里。
@@ -2129,6 +2168,7 @@ pub fn run() {
             Ok(())
         })
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state)
@@ -2137,8 +2177,10 @@ pub fn run() {
             default_shell,
             close_session,
             session_cwd,
+            pick_terminal_paths,
             copy_terminal,
             terminal_link::open_terminal_link,
+            terminal_link::terminal_listing,
             ws_port,
             list_shells,
             list_path_commands,

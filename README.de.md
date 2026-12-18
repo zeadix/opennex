@@ -24,7 +24,7 @@ Im Stammverzeichnis des Desktop-Repos ausführen. Fehlende Frontend-Abhängigkei
 
 ### Start auf allen Plattformen
 
-Vite und App starten gemeinsam. Beim Beenden stoppt der eigene Server. Entwicklung nutzt Port 5183, Browsertests 5185.
+Vite und App starten gemeinsam. Beim Beenden stoppt der eigene Server. Ist Port 5183 belegt, nutzt der Entwicklungsserver den nächsten freien Port. Browsertests verwenden Port 5185.
 
 ```bash
 # Linux / macOS

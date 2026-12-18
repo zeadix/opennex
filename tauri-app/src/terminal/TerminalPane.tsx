@@ -5,8 +5,10 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
-import { FiCopy, FiClipboard } from "react-icons/fi";
-import { droppedText, terminalDrops } from "./fileDrop";
+import { FiCopy, FiClipboard, FiFile, FiFolder } from "react-icons/fi";
+import { pathArguments, terminalPathTargets } from "./fileDrop";
+import { attachListings } from "./listings";
+import { defaultFileView, type FileView } from "../settings";
 import { attachTerminalLinks } from "./links";
 import { ReadlineRedraw } from "./readline";
 import SearchBar from "./SearchBar";
@@ -180,6 +182,7 @@ interface TerminalPaneProps {
   /** 开=补全面板跟随输入光标；关=固定位置（顶部拖拽条可拖、位置记忆）。 */
   followCursor?: boolean;
   copyOnSelect?: boolean;
+  fileView?: FileView;
   onFontStep?: (delta: number) => void;
   name?: string;
   /** 标签自动命名:后端报告稳定前台程序名时回调(空名不回调)。 */
@@ -206,6 +209,7 @@ function WorkspaceTerminalPane({
   suggestSource,
   followCursor,
   copyOnSelect,
+  fileView = defaultFileView,
   onFontStep,
   name,
   onAutoName,
@@ -217,6 +221,12 @@ function WorkspaceTerminalPane({
   Tref.current = T;
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  const viewRef = useRef(fileView);
+  const listingRef = useRef<ReturnType<typeof attachListings> | null>(null);
+  useEffect(() => {
+    viewRef.current = fileView;
+    listingRef.current?.schedule();
+  }, [fileView, themeId, fontSize]);
   /** 悬浮滚动滑块(滚动时出现,停下后淡出)。 */
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -226,7 +236,7 @@ function WorkspaceTerminalPane({
   const fontChange = useRef(onFontStep);
   fontChange.current = onFontStep;
   const fitRef = useRef<{ fitAndSync: () => void } | null>(null);
-  // Custom right-click menu (copy/paste) — the webview's own context
+  // Custom right-click menu — the webview's own context
   // menu is suppressed app-wide, this is the only menu terminals show.
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
   // Auto-match state: current input line + suggestion list + history
@@ -323,9 +333,18 @@ function WorkspaceTerminalPane({
   useEffect(() => {
     if (!ctx) return;
     const close = () => setCtx(null);
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      termRef.current?.focus();
+    };
+    window.addEventListener("keydown", escape, true);
     window.addEventListener("mousedown", close);
     window.addEventListener("blur", close);
     return () => {
+      window.removeEventListener("keydown", escape, true);
       window.removeEventListener("mousedown", close);
       window.removeEventListener("blur", close);
     };
@@ -338,6 +357,10 @@ function WorkspaceTerminalPane({
     if (sel) await copyToClipboard(sel);
     setCtx(null);
     termRef.current?.focus();
+  };
+  const pickPaths = (kind: "files" | "folders") => {
+    setCtx(null);
+    if (hostRef.current) terminalPathTargets.get(hostRef.current)?.(kind);
   };
   const pasteClipboard = async () => {
     const text = await pasteFromClipboard();
@@ -379,8 +402,10 @@ function WorkspaceTerminalPane({
     term.parser.registerOscHandler(8, () => true);
     let lastFgName = "";
     const remote = (name: string) => /(?:^|[\\/])(ssh|wsl)(?:\.exe)?$/i.test(name);
-    const detachLinks = attachTerminalLinks(term, sessionId,
-      () => !remote(command?.[0] ?? shell ?? "") && !remote(lastFgName),
+    const local = () => !remote(command?.[0] ?? shell ?? "") && !remote(lastFgName);
+    const listings = attachListings(term, host, sessionId, local, () => viewRef.current);
+    listingRef.current = listings;
+    const detachLinks = attachTerminalLinks(term, sessionId, local, listings, () => viewRef.current,
       () => window.dispatchEvent(new CustomEvent("opennex-toast", {
         detail: { text: Tref.current.uLinkFailed, ms: 3000 },
       })),
@@ -626,6 +651,7 @@ function WorkspaceTerminalPane({
         if (typeof next.fgName === "string" && (next.fgName !== lastFgName || !fgNameSynced)) {
           fgNameSynced = true;
           lastFgName = next.fgName;
+          listings.schedule();
           onAutoNameRef.current?.(sessionId, next.fgName);
         }
         atShell = pty.atPrompt;
@@ -741,6 +767,10 @@ function WorkspaceTerminalPane({
         }
       };
       term.onData((data) => {
+        if (data.includes("\r") && pty.atPrompt && data.indexOf("\r") === data.length - 1) {
+          const typed = data.slice(0, -1);
+          listings.submit(lineKnown && !/[\x00-\x1f]/.test(typed) ? buf + typed : undefined, start.shell ?? "");
+        } else if (data.includes("\r") || data.includes("\x03")) listings.finish();
         // A real keystroke re-arms auto-match after a palette insert.
         suppressMatchRef.current = false;
         lastKeyAt = Date.now();
@@ -830,21 +860,49 @@ function WorkspaceTerminalPane({
       // （组合由 compositionend 一次性提交），终端快捷键与补全面板也不
       // 会劫持输入法的候选导航（方向键/空格/回车）。
       let composing = 0;
-      terminalDrops.set(host, paths => {
-        const t = Tref.current;
+      let picking = false;
+      terminalPathTargets.set(host, async source => {
         const warn = (text: string) => window.dispatchEvent(new CustomEvent("opennex-toast", {
           detail: { text, ms: 2800 },
         }));
-        if (disposed || host.closest("[data-workspace-locked]") ||
-            ws?.readyState !== WebSocket.OPEN || sockets.get(sessionId) !== ws) return warn(t.hpOffline);
-        if (broadcastEnabled.value) return warn(t.hpBroadcast);
         const program = start.shell || command?.[0]?.split(/[\\/]/).pop() || "";
-        // Allow a foreground-state frame to arrive after submitting a command.
-        if (Date.now() - submittedAt < 150 || composing || !isShellCommand(program) || /^ssh(?:\.exe)?$/i.test(program) ||
-            /^ssh(?:\.exe)?$/i.test(lastFgName) || inputState.get(sessionId)?.() === "busy") {
-          return warn(t.uDropPrompt);
+        const blocked = () => {
+          const t = Tref.current;
+          if (disposed || !host.getClientRects().length || host.closest("[data-workspace-locked]") ||
+              ws?.readyState !== WebSocket.OPEN || sockets.get(sessionId) !== ws) return t.hpOffline;
+          if (broadcastEnabled.value) return t.hpBroadcast;
+          const state = inputState.get(sessionId)?.();
+          if (Date.now() - submittedAt < 150 || composing || !isShellCommand(program) ||
+              /^ssh(?:\.exe)?$/i.test(program) || /^ssh(?:\.exe)?$/i.test(lastFgName) ||
+              (state !== "ready" && state !== "append")) return t.uDropPrompt;
+        };
+        if (picking) return;
+        const reason = blocked();
+        if (reason) { warn(reason); return; }
+        let paths: string[];
+        if (Array.isArray(source)) {
+          paths = source;
+        } else {
+          picking = true;
+          const before = lastKeyAt;
+          try {
+            paths = await invoke<string[]>("pick_terminal_paths", {
+              sessionId: String(sessionId), folders: source === "folders",
+            });
+          } catch {
+            if (!disposed) warn(Tref.current.uPickerFailed);
+            return;
+          } finally {
+            picking = false;
+          }
+          // A native chooser can outlive the tab or the prompt it came from.
+          if (disposed || focusedSlot.value !== sessionId || !host.getClientRects().length) return;
+          const changed = blocked();
+          if (changed || before !== lastKeyAt) { warn(changed || Tref.current.uDropPrompt); return; }
+          if (!paths.length) { term.focus(); return; }
         }
-        const text = droppedText(paths, program, lineKnown ? buf : "");
+        const t = Tref.current;
+        const text = pathArguments(paths, program, lineKnown ? buf : "");
         if (!text) return warn(t.uDropInvalid);
         term.focus();
         focusedSlot.value = sessionId;
@@ -1219,10 +1277,11 @@ function WorkspaceTerminalPane({
       };
       host.addEventListener("mousedown", onMouseDown);
       (host as any)._mousedownFwdCleanup = () => host.removeEventListener("mousedown", onMouseDown);
-      // Right-click opens OUR menu (copy/paste), never the webview's.
+      // Right-click opens OUR menu, never the webview's.
       const onCtxMenu = (e: MouseEvent) => {
         e.preventDefault();
         e.stopPropagation();
+        focusedSlot.value = sessionId;
         setCtx({ x: e.clientX, y: e.clientY });
       };
       host.addEventListener("contextmenu", onCtxMenu);
@@ -1281,8 +1340,10 @@ function WorkspaceTerminalPane({
       search.dispose();
       redraw?.flush();
       gridChange.dispose();
-      terminalDrops.delete(host);
+      terminalPathTargets.delete(host);
       detachLinks();
+      listings.dispose();
+      listingRef.current = null;
       term.dispose();
       termRef.current = null;
       delete (host as any)._opennexTerm;
@@ -1421,9 +1482,13 @@ function WorkspaceTerminalPane({
         createPortal(
         <div
           className="ctx-menu animate-fade-up fixed"
+          ref={menu => {
+            if (!menu) return;
+            menu.style.left = Math.max(4, Math.min(ctx.x, innerWidth - menu.offsetWidth - 5)) + "px";
+            menu.style.top = Math.max(4, Math.min(ctx.y, innerHeight - menu.offsetHeight - 12)) + "px";
+          }}
           style={{
-            left: Math.max(4, Math.min(ctx.x, window.innerWidth - 164)),
-            top: Math.max(4, Math.min(ctx.y, window.innerHeight - 96)),
+            width: "max-content", maxWidth: "calc(100vw - 10px)",
           }}
           onMouseDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
@@ -1433,6 +1498,13 @@ function WorkspaceTerminalPane({
           </button>
           <button className="ctx-item" onClick={pasteClipboard}>
             <FiClipboard size={13} /> {T.paste}
+          </button>
+          <div role="separator" style={{ margin: "4px 6px", borderTop: "1px solid var(--border)" }} />
+          <button className="ctx-item" onClick={() => pickPaths("files")}>
+            <FiFile size={13} /> {T.uPickFiles}
+          </button>
+          <button className="ctx-item" onClick={() => pickPaths("folders")}>
+            <FiFolder size={13} /> {T.uPickFolders}
           </button>
         </div>,
         document.body,

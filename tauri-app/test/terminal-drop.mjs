@@ -27,6 +27,10 @@ try {
             const orig = api.invoke;
             api.invoke = async (cmd, args) => {
               if (cmd === "plugin:event|listen") window.events[args.event] = args.handler;
+              if (cmd === "pick_terminal_paths") {
+                window.pickRequest = args;
+                return new Promise(resolve => window.finishPick = resolve);
+              }
               const result = await orig(cmd, args);
               if (cmd === "start_terminal") result.shell = shell;
               return result;
@@ -82,7 +86,44 @@ try {
       await p.waitForTimeout(120);
       assert.equal(server.inputSinceMark("1"), "echo " + expected);
       assert.equal(server.inputSince("2"), "");
-      console.log(engine.name(), platform, shell, "drop PASS");
+      await pane.evaluate(el => el.removeAttribute("data-workspace-locked"));
+      await pane.evaluate(el => el.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles:true, cancelable:true, clientX:innerWidth-1, clientY:innerHeight-1,
+      })));
+      const menu = p.locator(".ctx-menu");
+      await menu.waitFor();
+      assert.ok(await menu.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.right <= innerWidth && box.bottom <= innerHeight;
+      }));
+      await p.keyboard.press("Escape");
+      await menu.waitFor({ state:"hidden" });
+      const pick = async folders => {
+        await p.evaluate(() => { window.pickRequest = null; });
+        await pane.locator(".xterm-screen").click({button:"right"});
+        await p.getByRole("button", {name:folders ? "插入文件夹路径…" : "插入文件路径…"}).click();
+        await p.waitForFunction(() => !!window.pickRequest);
+        assert.deepEqual(await p.evaluate(() => window.pickRequest), {sessionId:"1", folders});
+      };
+      const finish = items => p.evaluate(items => window.finishPick(items), items);
+      server.mark("1");
+      await pick(false);
+      await finish([]);
+      await pick(true);
+      await p.evaluate(() => window.registry.broadcastEnabled.value = true);
+      await finish(paths);
+      await p.evaluate(() => window.registry.broadcastEnabled.value = false);
+      await pick(false);
+      await p.locator('[data-term-slot="2"]').click();
+      await finish(paths);
+      await pick(true);
+      await finish(paths);
+      await pick(false);
+      await finish(paths);
+      await p.waitForTimeout(120);
+      assert.equal(server.inputSinceMark("1"), " " + expected + " " + expected);
+      assert.equal(server.inputSince("2"), "");
+      console.log(engine.name(), platform, shell, "drop + picker PASS");
     } finally {
       await browser.close();
       for (const id of [...server.sessions.keys()]) server.reset(id);

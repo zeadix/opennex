@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-// Tauri expects a fixed dev port; the Rust shell loads this URL in dev.
+// Direct Vite launches stay strict. run.py dev passes the bound URL to Tauri.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,

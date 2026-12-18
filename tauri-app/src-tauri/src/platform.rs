@@ -134,6 +134,20 @@ pub fn file_stem(program: &str) -> String {
     stem.to_lowercase()
 }
 
+/// Git Bash uses /c and /c/... for Windows drives. Leave native POSIX paths alone.
+pub fn native_listing_path(program: &str, path: String) -> String {
+    if cfg!(windows) && matches!(program, "bash" | "sh") {
+        let bytes = path.as_bytes();
+        if bytes.first() == Some(&b'/')
+            && bytes.get(1).is_some_and(u8::is_ascii_alphabetic)
+            && matches!(bytes.get(2), None | Some(b'/'))
+        {
+            return format!("{}:/{}", &path[1..2], path.get(3..).unwrap_or(""));
+        }
+    }
+    path
+}
+
 /// 新建默认终端时真正会启动的 shell:设置里指定的(非空)优先,其次 Unix 的
 /// `$SHELL`,最后回退——Windows 是 cmd(GUI 启动时没有 `$SHELL`;从 Git Bash 会话
 /// 启动时 `$SHELL` 指向 bash,但 Windows 用户的默认预期是命令提示符,一律忽略),
@@ -1386,6 +1400,15 @@ fn decode_name(platform: u16, bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_drive_paths() {
+        let path = |s: &str| native_listing_path("bash", s.to_string());
+        assert_eq!(path("/c"), if cfg!(windows) { "c:/" } else { "/c" });
+        assert_eq!(path("/C/x"), if cfg!(windows) { "C:/x" } else { "/C/x" });
+        assert_eq!(path("/code"), "/code");
+        assert_eq!(native_listing_path("pwsh", "/c/x".into()), "/c/x");
+    }
 
     #[test]
     fn shell_profiles_follow_the_executable_name() {
