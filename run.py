@@ -89,7 +89,7 @@ def tests(suite):
         run("node", "node_modules/playwright/cli.js", "install", "chromium", "webkit")
         cases = ["workbench", "tool-panels", "history-palette", "terminal-links", "terminal-listing", "terminal-drop", "terminal-copy", "remote-flow"]
         if SYSTEM == "Linux":
-            cases.append("terminal-wrap")
+            cases.extend(["terminal-wrap", "terminal-splits"])
         with vite(5185):
             for case in cases:
                 run("node", f"test/{case}.mjs", env=dict(os.environ, HARNESS_PORT="5185"))

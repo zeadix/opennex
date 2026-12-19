@@ -166,17 +166,19 @@ for (const [engine, dpr] of [[webkit, 1], [chromium, 1.25]]) {
       const header = "\r\x1b[K\x1b[A\x1b]0;标题\x07\x1b[32m";
       const prompt = "长路径$ test";
       const frame = header + "长路径\r\n\r$ test\x1b[0m";
-      const run = (input, expected, type = "normal") => {
+      const run = (input, expected, type = "normal", typed = "") => {
         const bytes = enc.encode(input);
         for (let split = 1; split < bytes.length; split++) {
           const output = [];
           const redraw = new ReadlineRedraw({
+            rows: 20,
             modes: { bracketedPasteMode:true },
             registerMarker:()=>({line:0,dispose(){}}),
             buffer: {active:{type, baseY:0, cursorY:0, getLine:i=>i===0?{translateToString:()=>prompt}:undefined}},
             write: part => output.push(...part),
           });
           redraw.beforeResize();
+          redraw.onInput(typed);
           redraw.write(bytes.slice(0,split));
           redraw.write(bytes.slice(split));
           redraw.flush();
@@ -184,6 +186,12 @@ for (const [engine, dpr] of [[webkit, 1], [chromium, 1.25]]) {
         }
       };
       run(frame, header.replace("\x1b[A","") + prompt + "\x1b[0m");
+      run("a" + frame + "a", header.replace("\x1b[A","") + prompt + "\x1b[0ma");
+      run("a \r" + frame + "a", header.replace("\x1b[A","") + prompt + "\x1b[0ma");
+      run("a \rb" + frame + "abc", header.replace("\x1b[A","") + prompt + "\x1b[0mabc", "normal", "c");
+      run("a" + frame + "b", "a" + frame + "b");
+      run(frame + "b", header.replace("\x1b[A","") + prompt + "\x1b[0mb", "normal", "b");
+      run(frame + "b", frame + "b", "normal", "c");
       run(frame, frame, "alternate");
       run(header+"不同\r\n\r输出", header+"不同\r\n\r输出");
       run("正常输出\r\n\r第二行", "正常输出\r\n\r第二行");

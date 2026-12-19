@@ -46,6 +46,10 @@ with tempfile.TemporaryDirectory() as home:
         resize(0, json.loads(sys.argv[1]))
         env = dict(TERM="xterm-256color", HOME=home, PATH="/bin:/usr/bin",
                    LANG="C.UTF-8", HISTFILE="/dev/null", PS1=sys.argv[2])
+        if "--prompt-hook" in sys.argv:
+            from pathlib import Path
+            env["PROMPT_COMMAND"] = (Path(__file__).resolve().parents[2] /
+                                     "src-tauri/src/bash-prompt.sh").read_text()
         os.execve("/bin/bash", ["bash", "--norc", "--noprofile", "-i"], env)
     try:
         bridge(fd)

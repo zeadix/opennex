@@ -280,12 +280,13 @@ export function fitTerminal(
   host: HTMLElement,
   fit: FitAddon,
   canvas: boolean,
-  beforeWidthChange: () => void,
+  beforeResize: () => void,
 ) {
   const service = (term as any)._core?._renderService;
   const cell = service?.dimensions?.device?.cell;
   if (!canvas || !cell?.width || !cell?.height) {
-    if (fit.proposeDimensions()?.cols !== term.cols) beforeWidthChange();
+    const next = fit.proposeDimensions();
+    if (next && (next.cols !== term.cols || next.rows !== term.rows)) beforeResize();
     fit.fit();
     return;
   }
@@ -293,7 +294,7 @@ export function fitTerminal(
   const cols = Math.max(2, Math.floor(host.clientWidth * dpr / cell.width));
   const rows = Math.max(1, Math.floor(host.clientHeight * dpr / cell.height));
   if (cols !== term.cols || rows !== term.rows) {
-    if (cols !== term.cols) beforeWidthChange();
+    beforeResize();
     service.clear();
     term.resize(cols, rows);
   }

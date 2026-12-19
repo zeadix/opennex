@@ -441,6 +441,10 @@ function WorkspaceTerminalPane({
     const visible = () => host.clientWidth >= 60 && host.clientHeight >= 40;
     const refit = () => {
       if (disposed || !visible()) return;
+      if (atShell && redraw?.resizing) {
+        scheduleFit();
+        return;
+      }
       tuneCellWidth(term, renderer.canvas);
       fitTerminal(term, host, fit, renderer.canvas, () => { if (atShell) redraw?.beforeResize(); });
       edgeFill.paint();
@@ -499,7 +503,6 @@ function WorkspaceTerminalPane({
     let focusCleanup: (() => void) | null = null;
     // 悬浮滚动滑块的淡出定时器（IIFE 内登记，清理在这里）。
     let thumbTimerCleanup: number | undefined;
-    let roTimer: number | undefined;
     let ro: ResizeObserver | undefined;
 
     (async () => {
@@ -797,6 +800,7 @@ function WorkspaceTerminalPane({
         updateSuggest();
         const bytes = new TextEncoder().encode(data);
         if (ws && ws.readyState === WebSocket.OPEN) {
+          redraw?.onInput(data);
           ws.send(bytes);
         }
         // Broadcast mode: replicate keystrokes to the group.
@@ -1175,7 +1179,6 @@ function WorkspaceTerminalPane({
       let wasVisible = false;
       ro = new ResizeObserver(() => {
         if (disposed) return;
-        window.clearTimeout(roTimer);
         const shown = visible();
         if (shown && !wasVisible) {
           // 隐藏标签加载字体时没有可测尺寸，重新可见后再量一次。
@@ -1183,8 +1186,8 @@ function WorkspaceTerminalPane({
           scheduleFit();
           syncVisibilityFocus();
         } else if (shown) {
-          // 拖动分隔条时保持旧网格，停顿后让显示与 PTY 一起切换。
-          roTimer = window.setTimeout(scheduleFit, 80);
+          // Use the latest bounds once per frame, including during a drag.
+          scheduleFit();
         }
         wasVisible = shown;
       });
@@ -1313,7 +1316,6 @@ function WorkspaceTerminalPane({
     return () => {
       disposed = true;
       ro?.disconnect();
-      window.clearTimeout(roTimer);
       if (pendingFit !== undefined) cancelAnimationFrame(pendingFit);
       fitRef.current = null;
       (host as any)._cursorCleanup?.();

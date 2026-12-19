@@ -148,7 +148,12 @@ fn install_hook(
             if std::env::var_os("PROMPT_COMMAND").is_none() {
                 cmd.env(
                     "PROMPT_COMMAND",
-                    format!(r#"builtin printf '{fmt}' "$?"; export -n PROMPT_COMMAND"#),
+                    format!(
+                        "builtin printf '{fmt}' \"$?\"; export -n PROMPT_COMMAND\n{}",
+                        include_str!("bash-prompt.sh")
+                            .trim_end()
+                            .replace("\r\n", "\n")
+                    ),
                 );
             }
         }
@@ -602,6 +607,20 @@ mod tests {
                 s.writer.lock().unwrap().write_all(b"\x03").unwrap();
                 done();
                 assert_eq!(history().lock().unwrap().get(&id)[0].cmd, cmd);
+                // The stock coloured prompt wraps twice at this width.
+                // Verify the installed hook (including the Bash dollar escape)
+                // and the actual bytes echoed by Readline, before rendering.
+                assert!(s.resize_grid(33, 18));
+                submit(
+                    r"PS1='\[\e[32m\]user0000000@test-Victus-by-HP-Gaming-Laptop-16-r0xxx\[\e[0m\]:\[\e[34m\]~/proj/my/mvditor\[\e[0m\]\$ '",
+                );
+                done();
+                wait(&|| {
+                    let bytes = s.scrollback.lock().unwrap();
+                    bytes.ends_with(b"\n$ ") || bytes.ends_with(b"\n# ")
+                });
+                s.writer.lock().unwrap().write_all(b"312").unwrap();
+                wait(&|| s.scrollback.lock().unwrap().ends_with(b"312"));
             }
             let store = history().lock().unwrap();
             let row = store.get(&id).iter().find(|row| row.cmd == "pwd").unwrap();
