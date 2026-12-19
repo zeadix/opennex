@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   rebuild:
+    concurrency: opennex-r2-publish
     runs-on: ubuntu-latest
     steps:
       - name: Assemble + upload tauri/latest.json

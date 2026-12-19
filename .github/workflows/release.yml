@@ -15,7 +15,7 @@ permissions:
 jobs:
   build-tauri:
     # Tauri 客户端（opennex/tauri-app）多平台打包
-    # fail-fast: 实验腿(Windows ARM64)失败绝不取消其余平台
+    # 所有平台独立构建，发布前统一校验完整性。
     strategy:
       fail-fast: false
       matrix:
@@ -28,11 +28,8 @@ jobs:
             artifacts: tauri-linux
           - os: ubuntu-22.04-arm
             artifacts: tauri-linux-arm64
-          # 实验性:GitHub 公开仓库的 Windows ARM64 runner。工具链波动
-          # 不得阻塞发版(失败时本腿跳过,x64 照常发布)。
           - os: windows-11-arm
             artifacts: tauri-windows-arm64
-            continue-on-error: true
     runs-on: ${{ matrix.os }}
     env:
       # minisign 私钥：tauri build 用它给更新器产物(.sig)签名；
@@ -176,6 +173,7 @@ jobs:
           path: bundles/
 
   publish:
+    concurrency: opennex-r2-publish
     runs-on: ubuntu-latest
     needs: [build-tauri]
     steps:
@@ -223,10 +221,12 @@ jobs:
         with:
           name: tauri-windows-arm64
           path: artifacts/tauri-windows-arm64
-        continue-on-error: true
 
       - name: List artifacts
         run: find artifacts/ -type f | sort
+
+      - name: Test R2 publication and cleanup
+        run: python3 .github/scripts/test_r2_release.py
 
       - name: Merge Tauri manifests
         run: |
@@ -247,28 +247,6 @@ jobs:
 
       - name: Install Wrangler
         run: npm install -g wrangler
-
-      - name: Upload to R2
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          VERSION: ${{ steps.version.outputs.VERSION }}
-        run: |
-          cd artifacts
-          for dir in tauri-windows tauri-macos tauri-linux tauri-windows-arm64 tauri-linux-arm64; do
-            # 镜像到固定别名目录（官网/更新器直链不随版本变化）
-            for file in "$dir"/*; do
-              [ -f "$file" ] || continue
-              filename=$(basename "$file")
-              wrangler r2 object put "${{ env.R2_BUCKET }}/tauri/latest/${filename}" --file="$file" --remote
-            done
-            for file in "$dir"/*; do
-              [ -f "$file" ] || continue
-              filename=$(basename "$file")
-              echo "Uploading $filename to R2..."
-              wrangler r2 object put "${{ env.R2_BUCKET }}/${VERSION}/${filename}" --file="$file" --remote
-            done
-          done
 
       - name: Generate changelog from git history
         id: changelog
@@ -492,10 +470,7 @@ jobs:
           }
           CURRENTEOF
 
-          # Try to download old latest.json
-          if ! wrangler r2 object get "${R2_BUCKET}/latest.json" --file=/tmp/old_latest.json --remote 2>/dev/null; then
-            echo "[]" > /tmp/old_latest.json
-          fi
+          wrangler r2 object get "${R2_BUCKET}/latest.json" --file=/tmp/old_latest.json --remote
 
           # Build new latest.json with history using Python. The data
           # crosses via FILES, never via bash variable interpolation:
@@ -686,13 +661,9 @@ jobs:
                   have.add(v)
           new_history = new_history[:3]
 
-          # Find versions to delete (beyond the 3 kept)
-          kept_versions = set(h["version"] for h in new_history)
-          all_old_versions = set(h["version"] for h in old_history)
-          to_delete = all_old_versions - kept_versions
-
-          # Also add current to old version list for deletion check
-          # (current version won't be in old list, so no issue)
+          for entry in new_history[1:]:
+              entry.pop("tauri", None)
+              entry["files"] = {}
 
           latest = {
               "version": current["version"],
@@ -706,62 +677,13 @@ jobs:
           with open("deploy/latest.json", "w") as f:
               json.dump(latest, f, indent=2)
 
-          # Write versions to delete to a file for the next step
-          with open("/tmp/versions_to_delete.txt", "w") as f:
-              for v in to_delete:
-                  f.write(v + "\n")
-
-          print("=== latest.json ===")
-          print(json.dumps(latest, indent=2))
-
-          if to_delete:
-              print("\n=== Versions to delete from R2 ===")
-              for v in to_delete:
-                  print(f"  v{v}")
           PYEOF
 
-      - name: Clean up old R2 versions
-        if: success()
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          R2_BUCKET: ${{ env.R2_BUCKET }}
-        run: |
-          if [ -f /tmp/versions_to_delete.txt ]; then
-            while IFS= read -r version; do
-              [ -z "$version" ] && continue
-              echo "Deleting old version v${version} from R2..."
-              # List objects in the version directory
-              OBJECTS=$(wrangler r2 object list "${R2_BUCKET}/v${version}/" --remote 2>/dev/null | python3 -c "
-          import json, sys
-          try:
-              data = json.load(sys.stdin)
-              for obj in data:
-                  print(obj['key'])
-          except:
-              pass
-          " 2>/dev/null || echo "")
-              for obj_key in $OBJECTS; do
-                echo "  Deleting $obj_key..."
-                wrangler r2 object delete "${R2_BUCKET}/${obj_key}" --remote 2>/dev/null || true
-              done
-            done < /tmp/versions_to_delete.txt
-          fi
-
-      - name: Upload latest.json to R2
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          wrangler r2 object put "${{ env.R2_BUCKET }}/latest.json" --file=deploy/latest.json --remote --content-type="application/json"
-
-      - name: Build + upload Tauri updater feed (tauri/latest.json)
+      - name: Build Tauri updater feed
         # tauri-plugin-updater 的静态更新源：应用内「一键更新」查这个文件。
         # platforms 由三平台的 minisign 签名产物合并而来（tauri-updater.json）；
         # 私钥签名在构建期完成，这里只组装 version/notes/pub_date/platforms。
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VERSION: ${{ steps.version.outputs.VERSION }}
           CHANGES_JSON: ${{ steps.changelog.outputs.changes_json }}
           CHANGES_EN_JSON: ${{ steps.changelog.outputs.changes_en_json }}
@@ -795,7 +717,7 @@ jobs:
           json.dump(feed, open("deploy/tauri-latest.json", "w"), indent=2, ensure_ascii=False)
           print(json.dumps(feed, indent=2, ensure_ascii=False))
           PYFEED
-          wrangler r2 object put "${{ env.R2_BUCKET }}/tauri/latest.json" --file=deploy/tauri-latest.json --remote --content-type="application/json"
+          python3 .github/scripts/r2_release.py validate
 
       - name: Create GitHub Release (gh CLI, sequential uploads)
         # softprops/action-gh-release 并发上传后逐资产 PATCH 元数据,撞上
@@ -827,6 +749,13 @@ jobs:
             --title "OpenNex $VERSION" --notes-file deploy/release_body.md
           echo "release + assets + body ready."
 
+      - name: Publish and verify stable R2 downloads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python3 .github/scripts/r2_release.py publish
+
       - name: Trigger website rebuild
         if: success()
         # Hook failures (bad URL, secret missing, CF hiccup) must never fail
@@ -843,3 +772,9 @@ jobs:
           # build fetches it.
           sleep 30
           curl -fsS -X POST "$DEPLOY_HOOK_URL" && echo "Website rebuild triggered."
+
+      - name: Remove obsolete R2 release files
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python3 .github/scripts/r2_release.py prune
