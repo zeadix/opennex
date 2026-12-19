@@ -1,0 +1,22 @@
+name: Retry R2 release cleanup
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: opennex-r2-publish
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/scripts/test_r2_release.py
+      - run: npm install -g wrangler
+      - name: Prune only versions older than both live manifests
+        env:
+          R2_BUCKET: opennex-ci
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python3 .github/scripts/r2_release.py prune-live

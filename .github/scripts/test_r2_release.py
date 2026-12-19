@@ -28,6 +28,14 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(r, "api", return_value=page), self.assertRaises(RuntimeError):
             r.inventory()
 
+    def test_listing_without_metadata(self):
+        page = {"result": [{"key": str(n), "size": 1} for n in range(1000)]}
+        with patch.object(r, "api", side_effect=[page, {"result": []}]) as api:
+            self.assertEqual(len(r.inventory()), 1000)
+            self.assertIn("start_after=999", api.call_args.args[0])
+        with patch.object(r, "api", return_value={"result": []}):
+            self.assertEqual(r.inventory(), {})
+
     def test_delete_checked(self):
         old = {"v0.1.1/OpenNex_amd64.deb": 9, "v0.1.1/other": 4}
         old.update(dict.fromkeys([r.PREFIX + n for n in r.ASSETS] + list(r.FEEDS), 10))

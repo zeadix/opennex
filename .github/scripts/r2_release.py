@@ -62,7 +62,10 @@ def api(suffix, method="GET"):
     for attempt in range(5):
         try:
             with urlopen(req, timeout=60) as response:
-                data = json.load(response)
+                body = response.read()
+                if method == "DELETE" and not body:
+                    return
+                data = json.loads(body)
             if not data["success"]:
                 raise RuntimeError(data.get("errors"))
             return data
@@ -74,20 +77,41 @@ def api(suffix, method="GET"):
 
 def inventory():
     objects = {}
-    params = {"limit": 1000}
+    params = {"per_page": 1000}
     seen = set()
     while True:
         data = api("?" + urlencode(params))
-        for obj in data["result"]:
+        page = data["result"]
+        info = data.get("result_info") or {}
+        print(f"R2 page: {len(page)} objects, pagination fields: {sorted(info)}", flush=True)
+        for obj in page:
             objects[obj["key"]] = int(obj["size"])
-        info = data["result_info"]
         cursor = info.get("cursor")
-        if not info.get("is_truncated", bool(cursor)):
+        if info.get("is_truncated") is False:
             return objects
-        if not cursor or cursor in seen:
+        if cursor:
+            params["cursor"] = cursor
+        elif not page or (len(page) < 1000 and not info.get("is_truncated")):
+            return objects
+        else:
+            params.pop("cursor", None)
+            params["start_after"] = page[-1]["key"]
+        marker = tuple(params.items())
+        if marker in seen:
             raise RuntimeError("Incomplete R2 listing")
-        seen.add(cursor)
-        params["cursor"] = cursor
+        seen.add(marker)
+
+
+def live_tag():
+    with tempfile.TemporaryDirectory() as tmp:
+        tags = set()
+        for key in FEEDS:
+            path = Path(tmp, "manifest.json")
+            transfer("get", key, path)
+            tags.add("v" + json.loads(path.read_text())["version"])
+    if len(tags) != 1:
+        raise RuntimeError("R2 manifests disagree")
+    return tags.pop()
 
 
 def prune(tag):
@@ -95,10 +119,14 @@ def prune(tag):
     objects = inventory()
     live = {PREFIX + n for n in ASSETS} | FEEDS.keys()
     if not live.issubset(objects):
-        raise RuntimeError("Missing live objects in R2 inventory")
+        raise RuntimeError(f"Missing live objects: {sorted(live - objects.keys())}")
     candidates = {k: size for k, size in objects.items() if obsolete(k, tag)}
     for key in sorted(candidates):
         print("Prune candidate", key, candidates[key], flush=True)
+    print(f"R2 inventory: {len(objects)} objects, {len(candidates)} obsolete, live tag {tag}")
+    for key in sorted(objects.keys() - candidates.keys() - live):
+        if re.fullmatch(r"(v[0-9.]+|tauri/latest)/[a-zA-Z0-9_.-]+", key):
+            print("Preserving unrecognized release file", key)
     for key in sorted(candidates):
         api("/" + quote(key, safe="/"), "DELETE")
     remaining = inventory()
@@ -195,4 +223,7 @@ if __name__ == "__main__":
     import sys
     if os.environ["R2_BUCKET"] != BUCKET:
         raise ValueError("Unexpected bucket")
-    {"validate": validate, "publish": publish, "prune": prune}[sys.argv[1]](os.environ["GITHUB_REF_NAME"])
+    if sys.argv[1] == "prune-live":
+        prune(live_tag())
+    else:
+        {"validate": validate, "publish": publish, "prune": prune}[sys.argv[1]](os.environ["GITHUB_REF_NAME"])
